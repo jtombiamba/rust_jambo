@@ -25,6 +25,11 @@ pub(crate) const META_VALUE_UNFREEZE: &str = "unfreeze";
 
 const STRIPE_EVENT_CHECKOUT_COMPLETED: &str = "checkout.session.completed";
 const STRIPE_EVENT_ACCOUNT_UPDATED: &str = "account.updated";
+const STRIPE_EVENT_ACCOUNT_UPDATED_V1: &str = "v1.account.updated";
+const STRIPE_EVENT_ACCOUNT_UPDATED_V2: &str = "v2.core.account.updated";
+const STRIPE_EVENT_ACCOUNT_REQUIREMENTS_UPDATED: &str = "v2.core.account[requirements].updated";
+const STRIPE_EVENT_ACCOUNT_RECIPIENT_CAPABILITY_UPDATED: &str =
+    "v2.core.account[configuration.recipient].capability_status_updated";
 const STRIPE_EVENT_TRANSFER_CREATED: &str = "transfer.created";
 const STRIPE_EVENT_TRANSFER_PAID: &str = "transfer.paid";
 const STRIPE_EVENT_TRANSFER_FAILED: &str = "transfer.failed";
@@ -110,7 +115,11 @@ pub async fn stripe_webhook(
                 }
             }
         }
-        STRIPE_EVENT_ACCOUNT_UPDATED => {
+        STRIPE_EVENT_ACCOUNT_UPDATED
+        | STRIPE_EVENT_ACCOUNT_UPDATED_V1
+        | STRIPE_EVENT_ACCOUNT_UPDATED_V2
+        | STRIPE_EVENT_ACCOUNT_REQUIREMENTS_UPDATED
+        | STRIPE_EVENT_ACCOUNT_RECIPIENT_CAPABILITY_UPDATED => {
             if let Err(e) = handle_account_updated(
                 &event,
                 &db,
@@ -120,7 +129,7 @@ pub async fn stripe_webhook(
             )
             .await
             {
-                tracing::error!(error = %e, "failed to handle stripe account.updated event");
+                tracing::error!(error = %e, "failed to handle stripe account updated event");
                 return HttpResponse::InternalServerError().body("account update failed");
             }
         }
@@ -207,6 +216,24 @@ async fn handle_checkout_completed(
     Ok(())
 }
 
+/// Extract the Connect account id from a Stripe event, supporting both the
+/// snapshot payload (`data.object.id`) and the thin-event payload
+/// (`related_object.id`) so the handler is independent of the webhook
+/// destination's event format.
+fn event_account_id(event: &serde_json::Value) -> Option<&str> {
+    event
+        .get("related_object")
+        .and_then(|o| o.get("id"))
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            event
+                .get("data")
+                .and_then(|d| d.get("object"))
+                .and_then(|o| o.get("id"))
+                .and_then(|v| v.as_str())
+        })
+}
+
 /// Re-evaluate a Connect account's onboarding/verification status from an
 /// `account.updated` event and notify the user when it changes.
 async fn handle_account_updated(
@@ -216,15 +243,10 @@ async fn handle_account_updated(
     payment_service: &dyn PaymentServiceTrait,
     email_queue: &EmailQueue,
 ) -> Result<(), String> {
-    let account_id = event
-        .get("data")
-        .and_then(|d| d.get("object"))
-        .and_then(|o| o.get("id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
+    let account_id = event_account_id(event).unwrap_or_default();
 
     if account_id.is_empty() {
-        tracing::warn!("account.updated event missing account id");
+        tracing::warn!("account updated event missing account id");
         return Ok(());
     }
 
