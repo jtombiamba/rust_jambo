@@ -24,6 +24,7 @@ pub(crate) const META_VALUE_TOPUP: &str = "topup";
 pub(crate) const META_VALUE_UNFREEZE: &str = "unfreeze";
 
 const STRIPE_EVENT_CHECKOUT_COMPLETED: &str = "checkout.session.completed";
+const STRIPE_EVENT_CHECKOUT_COMPLETED_V1: &str = "v1.checkout.session.completed";
 const STRIPE_EVENT_ACCOUNT_UPDATED: &str = "account.updated";
 const STRIPE_EVENT_ACCOUNT_UPDATED_V1: &str = "v1.account.updated";
 const STRIPE_EVENT_ACCOUNT_UPDATED_V2: &str = "v2.core.account.updated";
@@ -31,8 +32,9 @@ const STRIPE_EVENT_ACCOUNT_REQUIREMENTS_UPDATED: &str = "v2.core.account[require
 const STRIPE_EVENT_ACCOUNT_RECIPIENT_CAPABILITY_UPDATED: &str =
     "v2.core.account[configuration.recipient].capability_status_updated";
 const STRIPE_EVENT_TRANSFER_CREATED: &str = "transfer.created";
-const STRIPE_EVENT_TRANSFER_PAID: &str = "transfer.paid";
-const STRIPE_EVENT_TRANSFER_FAILED: &str = "transfer.failed";
+const STRIPE_EVENT_TRANSFER_CREATED_V1: &str = "v1.transfer.created";
+const STRIPE_EVENT_TRANSFER_REVERSED: &str = "transfer.reversed";
+const STRIPE_EVENT_TRANSFER_REVERSED_V1: &str = "v1.transfer.reversed";
 
 enum WebhookError {
     /// The event is malformed in a way that will never change on retry; ack it
@@ -103,7 +105,7 @@ pub async fn stripe_webhook(
         .unwrap_or_default();
 
     match event_type {
-        STRIPE_EVENT_CHECKOUT_COMPLETED => {
+        STRIPE_EVENT_CHECKOUT_COMPLETED | STRIPE_EVENT_CHECKOUT_COMPLETED_V1 => {
             match handle_checkout_completed(&event, &db, redis.get_ref().clone()).await {
                 Ok(()) => {}
                 Err(WebhookError::Permanent(msg)) => {
@@ -134,8 +136,9 @@ pub async fn stripe_webhook(
             }
         }
         STRIPE_EVENT_TRANSFER_CREATED
-        | STRIPE_EVENT_TRANSFER_PAID
-        | STRIPE_EVENT_TRANSFER_FAILED => {
+        | STRIPE_EVENT_TRANSFER_CREATED_V1
+        | STRIPE_EVENT_TRANSFER_REVERSED
+        | STRIPE_EVENT_TRANSFER_REVERSED_V1 => {
             if let Err(e) = handle_transfer_event(&event, &db, &config, email_queue.get_ref()).await
             {
                 tracing::error!(error = %e, "failed to handle stripe transfer event");
@@ -297,8 +300,8 @@ async fn handle_account_updated(
 }
 
 /// Reconcile the outcome of a Stripe Transfer against the originating cashout
-/// request. `transfer.paid` finalizes as paid, `transfer.failed` refunds the
-/// reserved credits, and `transfer.created` records the reference.
+/// request. `transfer.created` finalizes as paid (money has moved into the
+/// connected account), and `transfer.reversed` refunds the reserved credits.
 async fn handle_transfer_event(
     event: &serde_json::Value,
     db: &web::Data<sea_orm::DatabaseConnection>,
@@ -339,21 +342,7 @@ async fn handle_transfer_event(
         .and_then(|v| v.as_str())
         .unwrap_or_default();
     match event_type {
-        STRIPE_EVENT_TRANSFER_CREATED => {
-            if request.status == CashoutStatus::Approved {
-                let transfer_id = object
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default();
-                if !transfer_id.is_empty() {
-                    cashout_repo
-                        .mark_processing(request_id, transfer_id, "stripe-webhook")
-                        .await
-                        .map_err(|e| e.to_string())?;
-                }
-            }
-        }
-        STRIPE_EVENT_TRANSFER_PAID => match request.status {
+        STRIPE_EVENT_TRANSFER_CREATED | STRIPE_EVENT_TRANSFER_CREATED_V1 => match request.status {
             CashoutStatus::Paid => {}
             CashoutStatus::Processing => {
                 cashout_repo
@@ -370,15 +359,19 @@ async fn handle_transfer_event(
                 )
                 .await;
             }
-            other => {
-                tracing::warn!(request_id = %request_id, status = %other, "transfer.paid on unexpected status");
-            }
-        },
-        STRIPE_EVENT_TRANSFER_FAILED => match request.status {
-            CashoutStatus::Rejected => {}
-            CashoutStatus::Processing => {
+            CashoutStatus::Approved => {
+                let transfer_id = object
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                if !transfer_id.is_empty() {
+                    cashout_repo
+                        .mark_processing(request_id, transfer_id, "stripe-webhook")
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
                 cashout_repo
-                    .fail_and_refund(request_id, "stripe transfer failed")
+                    .mark_paid_by_id(request_id)
                     .await
                     .map_err(|e| e.to_string())?;
                 notify_payout_result(
@@ -387,14 +380,37 @@ async fn handle_transfer_event(
                     email_queue,
                     request.user_id,
                     request.amount_eur_cents,
-                    false,
+                    true,
                 )
                 .await;
             }
             other => {
-                tracing::warn!(request_id = %request_id, status = %other, "transfer.failed on unexpected status");
+                tracing::warn!(request_id = %request_id, status = %other, "transfer.created on unexpected status");
             }
         },
+        STRIPE_EVENT_TRANSFER_REVERSED | STRIPE_EVENT_TRANSFER_REVERSED_V1 => {
+            match request.status {
+                CashoutStatus::Rejected => {}
+                CashoutStatus::Processing => {
+                    cashout_repo
+                        .fail_and_refund(request_id, "stripe transfer reversed")
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    notify_payout_result(
+                        db,
+                        config,
+                        email_queue,
+                        request.user_id,
+                        request.amount_eur_cents,
+                        false,
+                    )
+                    .await;
+                }
+                other => {
+                    tracing::warn!(request_id = %request_id, status = %other, "transfer.reversed on unexpected status");
+                }
+            }
+        }
         other => {
             tracing::debug!(event = %other, "ignoring unhandled transfer event");
         }
