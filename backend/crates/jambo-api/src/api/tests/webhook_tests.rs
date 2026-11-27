@@ -229,7 +229,40 @@ async fn stripe_webhook_missing_client_reference_returns_200() {
 }
 
 #[actix_web::test]
-async fn stripe_webhook_account_updated_marks_verified() {
+async fn stripe_webhook_account_requirements_updated_marks_verified() {
+    let user_id = Uuid::now_v7();
+    let account_id = "acct_test";
+    let user = make_user(user_id, Some(account_id), ConnectAccountStatus::NotCreated);
+
+    let db = MockDatabase::new(DatabaseBackend::Postgres)
+        .append_exec_results(vec![MockExecResult {
+            last_insert_id: 0,
+            rows_affected: 1,
+        }])
+        .append_query_results(vec![vec![user.clone()], vec![user.clone()], vec![user]])
+        .into_connection();
+    let app = make_app(config_with_secret(), db).await;
+
+    let payload = serde_json::json!({
+        "type": "v2.core.account[requirements].updated",
+        "related_object": { "id": account_id, "type": "v2.core.account" }
+    })
+    .to_string();
+
+    let req = test::TestRequest::post()
+        .uri("/webhooks/stripe")
+        .insert_header((
+            "Stripe-Signature",
+            signature_header(WEBHOOK_SECRET, &payload),
+        ))
+        .set_payload(payload)
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 200);
+}
+
+#[actix_web::test]
+async fn stripe_webhook_account_updated_snapshot_marks_verified() {
     let user_id = Uuid::now_v7();
     let account_id = "acct_test";
     let user = make_user(user_id, Some(account_id), ConnectAccountStatus::NotCreated);
@@ -262,7 +295,7 @@ async fn stripe_webhook_account_updated_marks_verified() {
 }
 
 #[actix_web::test]
-async fn stripe_webhook_transfer_paid_marks_paid() {
+async fn stripe_webhook_transfer_created_marks_paid() {
     let user_id = Uuid::now_v7();
     let request_id = Uuid::now_v7();
     let request = make_cashout_request(request_id, user_id, CashoutStatus::Processing);
@@ -279,7 +312,7 @@ async fn stripe_webhook_transfer_paid_marks_paid() {
     let app = make_app(config_with_secret(), db).await;
 
     let payload = serde_json::json!({
-        "type": "transfer.paid",
+        "type": "transfer.created",
         "data": { "object": {
             "id": "tr_test",
             "metadata": { "item_id": request_id.to_string() }
@@ -300,7 +333,56 @@ async fn stripe_webhook_transfer_paid_marks_paid() {
 }
 
 #[actix_web::test]
-async fn stripe_webhook_transfer_failed_refunds() {
+async fn stripe_webhook_transfer_created_from_approved_marks_paid() {
+    let user_id = Uuid::now_v7();
+    let request_id = Uuid::now_v7();
+    let request = make_cashout_request(request_id, user_id, CashoutStatus::Approved);
+    let processing_request = make_cashout_request(request_id, user_id, CashoutStatus::Processing);
+    let user = make_user(user_id, None, ConnectAccountStatus::Verified);
+
+    let db = MockDatabase::new(DatabaseBackend::Postgres)
+        .append_exec_results(vec![
+            MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 1,
+            },
+            MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 1,
+            },
+        ])
+        .append_query_results(vec![
+            vec![request.clone()],
+            vec![request],
+            vec![processing_request],
+        ])
+        .append_query_results(vec![vec![user]])
+        .into_connection();
+    let app = make_app(config_with_secret(), db).await;
+
+    let payload = serde_json::json!({
+        "type": "transfer.created",
+        "data": { "object": {
+            "id": "tr_test",
+            "metadata": { "item_id": request_id.to_string() }
+        } }
+    })
+    .to_string();
+
+    let req = test::TestRequest::post()
+        .uri("/webhooks/stripe")
+        .insert_header((
+            "Stripe-Signature",
+            signature_header(WEBHOOK_SECRET, &payload),
+        ))
+        .set_payload(payload)
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 200);
+}
+
+#[actix_web::test]
+async fn stripe_webhook_transfer_reversed_refunds() {
     let user_id = Uuid::now_v7();
     let request_id = Uuid::now_v7();
     let request = make_cashout_request(request_id, user_id, CashoutStatus::Processing);
@@ -327,7 +409,7 @@ async fn stripe_webhook_transfer_failed_refunds() {
     let app = make_app(config_with_secret(), db).await;
 
     let payload = serde_json::json!({
-        "type": "transfer.failed",
+        "type": "transfer.reversed",
         "data": { "object": {
             "id": "tr_test",
             "metadata": { "item_id": request_id.to_string() }

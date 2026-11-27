@@ -458,6 +458,7 @@ async fn notify_payout_result(
 #[cfg(test)]
 mod tests {
     use super::classify_app_error;
+    use super::event_account_id;
     use super::WebhookError;
     use jambo_core::error::AppError;
 
@@ -475,5 +476,36 @@ mod tests {
             classify_app_error(AppError::NotFound("payment.profile_not_found")),
             WebhookError::Permanent(_)
         ));
+    }
+
+    #[test]
+    fn event_account_id_reads_thin_event_related_object() {
+        let event = serde_json::json!({
+            "related_object": { "id": "acct_thin", "type": "v2.core.account" }
+        });
+        assert_eq!(event_account_id(&event), Some("acct_thin"));
+    }
+
+    #[test]
+    fn event_account_id_reads_snapshot_data_object() {
+        let event = serde_json::json!({
+            "data": { "object": { "id": "acct_snapshot" } }
+        });
+        assert_eq!(event_account_id(&event), Some("acct_snapshot"));
+    }
+
+    #[test]
+    fn event_account_id_prefers_thin_over_snapshot() {
+        let event = serde_json::json!({
+            "related_object": { "id": "acct_thin" },
+            "data": { "object": { "id": "acct_snapshot" } }
+        });
+        assert_eq!(event_account_id(&event), Some("acct_thin"));
+    }
+
+    #[test]
+    fn event_account_id_returns_none_when_missing() {
+        let event = serde_json::json!({ "type": "v2.core.account.updated" });
+        assert_eq!(event_account_id(&event), None);
     }
 }
