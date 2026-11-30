@@ -24,6 +24,7 @@ pub(crate) async fn keys_add(repo: &AdminKeyRepository, label: &str) -> Result<(
 pub(crate) async fn keys_list(repo: &AdminKeyRepository) -> Result<(), String> {
     let _ = authenticate(repo).await?;
     let keys = repo.list_active().await.map_err(|e| format!("db: {e}"))?;
+    println!("label\tcreated_at");
     for key in keys {
         println!("{}\t{}", key.label, key.created_at);
     }

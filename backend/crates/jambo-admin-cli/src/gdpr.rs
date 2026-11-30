@@ -33,6 +33,7 @@ pub(crate) async fn deletion_list(
             serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
         );
     } else {
+        println!("id\tpseudo\temail\tdeletion_requested_at");
         for u in &requests {
             println!(
                 "{}\t{}\t{}\t{}",

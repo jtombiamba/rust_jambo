@@ -54,6 +54,7 @@ pub(crate) async fn cashout_list(
             serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
         );
     } else {
+        println!("id\tuser_id\tstatus\tcredits\tpayout_method\tpayout_destination\tcreated_at");
         for r in &requests {
             println!(
                 "{}\t{}\t{}\t{} credits\t{}\t{}\t{}",
