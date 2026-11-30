@@ -329,6 +329,29 @@ impl std::fmt::Debug for Config {
     }
 }
 
+/// Resolve the admin mailbox that receives cashout notifications.
+///
+/// Prefers the dedicated `CASHOUT_ADMIN_EMAIL`, then falls back to the contact
+/// address and finally the SMTP sender so an operator always receives the alert
+/// even when the dedicated variable is unset or left empty.
+fn cashout_admin_email_from_env() -> String {
+    resolve_cashout_admin_email(|key| env::var(key).ok())
+}
+
+/// Pure core of [`cashout_admin_email_from_env`] so the fallback chain can be
+/// unit-tested without mutating process-wide environment variables.
+fn resolve_cashout_admin_email(lookup: impl Fn(&str) -> Option<String>) -> String {
+    for key in ["CASHOUT_ADMIN_EMAIL", "CONTACT_TO_EMAIL", "SMTP_FROM_EMAIL"] {
+        if let Some(value) = lookup(key) {
+            let value = value.trim().to_string();
+            if !value.is_empty() {
+                return value;
+            }
+        }
+    }
+    "noreply@example.com".to_string()
+}
+
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
         dotenv::dotenv().ok();
@@ -432,7 +455,12 @@ impl Config {
             .add_source(Environment::default())
             .build()?;
 
-        cfg.try_deserialize()
+        let mut settings: Self = cfg.try_deserialize()?;
+        if settings.cashout_admin_email.trim().is_empty() {
+            settings.cashout_admin_email = cashout_admin_email_from_env();
+        }
+
+        Ok(settings)
     }
 
     pub fn cors_middleware(&self) -> actix_cors::Cors {
@@ -770,11 +798,66 @@ impl Config {
                 .unwrap_or_else(|_| "2000".to_string())
                 .parse()
                 .unwrap_or(2000),
-            cashout_admin_email: env::var("CASHOUT_ADMIN_EMAIL").unwrap_or_default(),
+            cashout_admin_email: cashout_admin_email_from_env(),
             cashout_auto_reject_after_secs: env::var("CASHOUT_AUTO_REJECT_AFTER_SECS")
                 .unwrap_or_else(|_| "86400".to_string())
                 .parse()
                 .unwrap_or(86400),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn lookup_from(values: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = values
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |key| map.get(key).cloned()
+    }
+
+    #[test]
+    fn prefers_cashout_admin_email() {
+        let resolve = resolve_cashout_admin_email(lookup_from(&[
+            ("CASHOUT_ADMIN_EMAIL", "admin@example.com"),
+            ("CONTACT_TO_EMAIL", "contact@example.com"),
+        ]));
+        assert_eq!(resolve, "admin@example.com");
+    }
+
+    #[test]
+    fn falls_back_to_contact_email() {
+        let resolve = resolve_cashout_admin_email(lookup_from(&[(
+            "CONTACT_TO_EMAIL",
+            "contact@example.com",
+        )]));
+        assert_eq!(resolve, "contact@example.com");
+    }
+
+    #[test]
+    fn falls_back_to_smtp_from_email() {
+        let resolve =
+            resolve_cashout_admin_email(lookup_from(&[("SMTP_FROM_EMAIL", "noreply@example.com")]));
+        assert_eq!(resolve, "noreply@example.com");
+    }
+
+    #[test]
+    fn ignores_empty_values() {
+        let resolve = resolve_cashout_admin_email(lookup_from(&[
+            ("CASHOUT_ADMIN_EMAIL", ""),
+            ("CONTACT_TO_EMAIL", "   "),
+            ("SMTP_FROM_EMAIL", "noreply@example.com"),
+        ]));
+        assert_eq!(resolve, "noreply@example.com");
+    }
+
+    #[test]
+    fn falls_back_to_default_when_nothing_set() {
+        let resolve = resolve_cashout_admin_email(lookup_from(&[]));
+        assert_eq!(resolve, "noreply@example.com");
     }
 }

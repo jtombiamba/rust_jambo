@@ -393,8 +393,8 @@ impl StripeService {
             .bearer_auth(&self.secret_key)
             .header("Stripe-Version", &self.stripe_version)
             .query(&[
-                ("include[]", "requirements"),
-                ("include[]", "configuration.recipient"),
+                ("include[0]", "requirements"),
+                ("include[1]", "configuration.recipient"),
             ])
             .send()
             .await

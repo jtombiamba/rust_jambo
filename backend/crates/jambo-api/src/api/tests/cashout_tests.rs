@@ -187,6 +187,56 @@ async fn request_cashout_success_enqueues_confirmation_email() {
 }
 
 #[actix_web::test]
+async fn request_cashout_enqueues_admin_alert() {
+    let user = authenticated_user();
+    let db = MockDatabase::new(DatabaseBackend::Postgres)
+        .append_query_results(vec![vec![make_user(user.user_id)]])
+        .into_connection();
+    let (email_queue, mut rx) = EmailQueue::channel();
+    let mut config = Config::default();
+    config.cashout_admin_email = "admin@example.com".to_string();
+    let app = actix_web::test::init_service(
+        App::new()
+            .app_data(web::Data::new(
+                Arc::new(MockCashoutService::new()) as Arc<dyn CashoutServiceTrait>
+            ))
+            .app_data(web::Data::new(email_queue))
+            .app_data(web::Data::new(config))
+            .app_data(web::Data::new(db))
+            .service(web::resource("/cashout").route(web::post().to(request_cashout))),
+    )
+    .await;
+
+    let req = test::TestRequest::post()
+        .uri("/cashout")
+        .set_json(serde_json::json!({ "credits": 250, "payout_method": "paypal_email", "payout_destination": "a@b.co" }))
+        .to_request();
+    req.extensions_mut().insert(user.clone());
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 200);
+
+    let confirmation = rx.try_recv().expect("confirmation email enqueued");
+    assert!(matches!(confirmation, EmailJob::CashoutRequested { .. }));
+
+    let admin_alert = rx.try_recv().expect("admin alert enqueued");
+    match admin_alert {
+        EmailJob::CashoutAdminAlert {
+            to_email,
+            pseudo,
+            email,
+            credits,
+            ..
+        } => {
+            assert_eq!(to_email, "admin@example.com");
+            assert_eq!(pseudo, "alice");
+            assert_eq!(email, "a@b.co");
+            assert_eq!(credits, 250);
+        }
+        other => panic!("expected CashoutAdminAlert job, got {:?}", other),
+    }
+}
+
+#[actix_web::test]
 async fn request_cashout_stripe_connect_without_account_fails_fast() {
     let user = authenticated_user();
     let db = MockDatabase::new(DatabaseBackend::Postgres)
