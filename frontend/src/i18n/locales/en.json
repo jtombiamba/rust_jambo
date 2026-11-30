@@ -162,6 +162,7 @@
     "cashoutMethodPaypal": "PayPal email",
     "cashoutMethodBank": "Bank account (Stripe)",
     "cashoutConnectBank": "Connect bank account",
+    "cashoutConnectVerified": "Your bank account is verified. You can request a payout.",
     "cashoutConnectFailed": "Failed to start bank connection",
     "cashoutDestination": "Destination",
     "cashoutRate": "{credits} credits = {eur} EUR",

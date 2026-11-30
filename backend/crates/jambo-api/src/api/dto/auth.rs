@@ -58,6 +58,7 @@ pub struct UserInfo {
     pub pseudo: String,
     pub email: String,
     pub language: String,
+    pub stripe_connect_account_status: String,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]

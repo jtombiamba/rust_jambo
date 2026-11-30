@@ -135,6 +135,39 @@ async fn login_succeeds_for_active_user() {
     assert!(result.response.user.is_some());
 }
 
+#[tokio::test]
+async fn me_exposes_stripe_connect_account_status() {
+    let mut user = make_user(None);
+    user.stripe_connect_account_status = ConnectAccountStatus::Verified;
+    let service = service(Arc::new(MockUserRepo { user: Some(user) }));
+
+    let info = service.me(Uuid::now_v7()).await.expect("me must succeed");
+
+    assert_eq!(info.stripe_connect_account_status, "verified");
+}
+
+#[tokio::test]
+async fn login_exposes_stripe_connect_account_status() {
+    let mut user = make_user(None);
+    user.stripe_connect_account_status = ConnectAccountStatus::OnboardingStarted;
+    let service = service(Arc::new(MockUserRepo { user: Some(user) }));
+
+    let result = service
+        .login(
+            LoginRequest {
+                email: "alice@example.com".to_string(),
+                password: "password1".to_string(),
+            },
+            None,
+            Lang::En,
+        )
+        .await
+        .expect("active user must log in");
+
+    let info = result.response.user.expect("user must be present");
+    assert_eq!(info.stripe_connect_account_status, "onboarding_started");
+}
+
 struct AccountUserRepo {
     users: Mutex<Vec<User>>,
 }

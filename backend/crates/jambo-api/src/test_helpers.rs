@@ -76,6 +76,7 @@ fn register_result() -> RegisterResult {
                 pseudo: "alice".into(),
                 email: "a@b.co".into(),
                 language: "en".into(),
+                stripe_connect_account_status: "not_created".into(),
             }),
         },
     }
@@ -92,6 +93,7 @@ fn login_result() -> LoginResult {
                 pseudo: "alice".into(),
                 email: "a@b.co".into(),
                 language: "en".into(),
+                stripe_connect_account_status: "not_created".into(),
             }),
         },
     }
@@ -199,6 +201,7 @@ impl AuthServiceTrait for MockAuthService {
                 pseudo: "alice".into(),
                 email: "a@b.co".into(),
                 language: "en".into(),
+                stripe_connect_account_status: "not_created".into(),
             }))
     }
 }

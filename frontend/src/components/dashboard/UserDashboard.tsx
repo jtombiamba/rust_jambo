@@ -272,6 +272,7 @@ export default function UserDashboard({
           credits={cashout.cashoutCredits}
           method={cashout.cashoutMethod}
           destination={cashout.cashoutDestination}
+          connectAccountStatus={user?.stripe_connect_account_status ?? null}
           connecting={cashout.cashoutConnecting}
           submitting={cashout.cashoutSubmitting}
           error={cashout.cashoutError}

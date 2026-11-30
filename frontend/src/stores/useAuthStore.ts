@@ -8,6 +8,7 @@ export interface UserInfo {
   pseudo: string
   email: string
   language?: string
+  stripe_connect_account_status?: string
 }
 
 export type AuthView = 'choice' | 'register' | 'login' | 'forgot-password'

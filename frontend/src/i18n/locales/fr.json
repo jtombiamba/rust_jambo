@@ -162,6 +162,7 @@
     "cashoutMethodPaypal": "Email PayPal",
     "cashoutMethodBank": "Compte bancaire (Stripe)",
     "cashoutConnectBank": "Connecter un compte bancaire",
+    "cashoutConnectVerified": "Votre compte bancaire est vérifié. Vous pouvez demander un retrait.",
     "cashoutConnectFailed": "Échec de la connexion bancaire",
     "cashoutDestination": "Destination",
     "cashoutRate": "{credits} crédits = {eur} EUR",

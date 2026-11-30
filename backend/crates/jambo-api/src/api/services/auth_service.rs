@@ -69,6 +69,19 @@ pub trait AuthServiceTrait: Send + Sync {
 
 pub use jambo_core::error::auth::AuthError;
 
+/// Map a persisted user row into the public [`UserInfo`] shape. Centralised so
+/// every auth/account endpoint exposes the same fields (including the Stripe
+/// Connect onboarding status) without duplicating the mapping.
+pub(crate) fn user_info(user: &jambo_db::models::User) -> UserInfo {
+    UserInfo {
+        id: user.id,
+        pseudo: user.pseudo.clone(),
+        email: user.email.clone(),
+        language: user.language.clone(),
+        stripe_connect_account_status: user.stripe_connect_account_status.to_string(),
+    }
+}
+
 pub struct RegisterResult {
     pub response: AuthResponse,
     pub token: String,
@@ -205,12 +218,7 @@ impl<R: UserRepoTrait> AuthService<R> {
             response: AuthResponse {
                 success: true,
                 message: t("auth.account_created"),
-                user: Some(UserInfo {
-                    id: user.id,
-                    pseudo: user.pseudo,
-                    email: user.email,
-                    language: user.language,
-                }),
+                user: Some(user_info(&user)),
             },
         })
     }
@@ -278,12 +286,7 @@ impl<R: UserRepoTrait> AuthService<R> {
             response: AuthResponse {
                 success: true,
                 message: t("auth.logged_in"),
-                user: Some(UserInfo {
-                    id: user.id,
-                    pseudo: user.pseudo,
-                    email: user.email,
-                    language: user.language,
-                }),
+                user: Some(user_info(&user)),
             },
         })
     }
@@ -396,12 +399,7 @@ impl<R: UserRepoTrait> AuthService<R> {
         })?;
 
         match user {
-            Some(u) => Ok(UserInfo {
-                id: u.id,
-                pseudo: u.pseudo,
-                email: u.email,
-                language: u.language,
-            }),
+            Some(u) => Ok(user_info(&u)),
             None => Err(AuthError::NotFound {
                 key: "auth.user_not_found",
             }),

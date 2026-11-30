@@ -7,9 +7,9 @@ use jambo_db::traits::UserRepoTrait;
 
 use crate::api::dto::auth::{
     ChangeEmailRequest, ChangeEmailResponse, ChangeLanguageRequest, ChangeLanguageResponse,
-    ChangePasswordRequest, ChangePasswordResponse, UserInfo,
+    ChangePasswordRequest, ChangePasswordResponse,
 };
-use crate::api::services::auth_service::{AuthError, AuthService};
+use crate::api::services::auth_service::{user_info, AuthError, AuthService};
 
 /// Account-settings operations (password, email and language) for a logged-in
 /// user. Kept in a dedicated module so each service file stays focused and small.
@@ -109,12 +109,7 @@ impl<R: UserRepoTrait> AuthService<R> {
         Ok(ChangeEmailResponse {
             success: true,
             message: t("auth.email_changed"),
-            user: Some(UserInfo {
-                id: updated.id,
-                pseudo: updated.pseudo,
-                email: updated.email,
-                language: updated.language,
-            }),
+            user: Some(user_info(&updated)),
         })
     }
 
