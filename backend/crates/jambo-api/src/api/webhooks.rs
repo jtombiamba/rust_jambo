@@ -139,7 +139,14 @@ pub async fn stripe_webhook(
         | STRIPE_EVENT_TRANSFER_CREATED_V1
         | STRIPE_EVENT_TRANSFER_REVERSED
         | STRIPE_EVENT_TRANSFER_REVERSED_V1 => {
-            if let Err(e) = handle_transfer_event(&event, &db, &config, email_queue.get_ref()).await
+            if let Err(e) = handle_transfer_event(
+                &event,
+                &db,
+                &config,
+                payment_service.get_ref().as_ref(),
+                email_queue.get_ref(),
+            )
+            .await
             {
                 tracing::error!(error = %e, "failed to handle stripe transfer event");
                 return HttpResponse::InternalServerError().body("transfer event failed");
@@ -237,6 +244,53 @@ fn event_account_id(event: &serde_json::Value) -> Option<&str> {
         })
 }
 
+/// Extract the transfer id from a Stripe transfer event, supporting both the
+/// snapshot payload (`data.object.id`) and the thin-event payload
+/// (`related_object.id`), mirroring [`event_account_id`].
+fn event_transfer_id(event: &serde_json::Value) -> Option<&str> {
+    event
+        .get("related_object")
+        .and_then(|o| o.get("id"))
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            event
+                .get("data")
+                .and_then(|d| d.get("object"))
+                .and_then(|o| o.get("id"))
+                .and_then(|v| v.as_str())
+        })
+}
+
+/// Resolve the transfer id and its `metadata.item_id` back-reference for a
+/// transfer webhook. Snapshot events (`transfer.created`) carry the full object;
+/// thin events (`v1.transfer.created`) carry only the id, so the transfer is
+/// fetched from Stripe to recover the `item_id`.
+async fn resolve_transfer(
+    event: &serde_json::Value,
+    payment_service: &dyn PaymentServiceTrait,
+) -> Result<(String, Option<String>), String> {
+    if let Some(object) = event.get("data").and_then(|d| d.get("object")) {
+        let id = object
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let item_id = object
+            .get("metadata")
+            .and_then(|m| m.get("item_id"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        return Ok((id, item_id));
+    }
+
+    let transfer_id = event_transfer_id(event).unwrap_or_default();
+    if transfer_id.is_empty() {
+        return Err("transfer event missing data.object and related_object.id".to_string());
+    }
+    let details = payment_service.retrieve_transfer(transfer_id).await?;
+    Ok((details.id, details.item_id))
+}
+
 /// Re-evaluate a Connect account's onboarding/verification status from an
 /// `account.updated` event and notify the user when it changes.
 async fn handle_account_updated(
@@ -306,20 +360,13 @@ async fn handle_transfer_event(
     event: &serde_json::Value,
     db: &web::Data<sea_orm::DatabaseConnection>,
     config: &Config,
+    payment_service: &dyn PaymentServiceTrait,
     email_queue: &EmailQueue,
 ) -> Result<(), String> {
-    let object = event
-        .get("data")
-        .and_then(|d| d.get("object"))
-        .ok_or_else(|| "missing data.object".to_string())?;
+    let (transfer_id, item_id) = resolve_transfer(event, payment_service).await?;
 
-    let item_id = object
-        .get("metadata")
-        .and_then(|m| m.get("item_id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-
-    let Ok(request_id) = Uuid::parse_str(item_id) else {
+    let item_id = item_id.unwrap_or_default();
+    let Ok(request_id) = Uuid::parse_str(&item_id) else {
         tracing::warn!(
             item_id,
             "transfer event missing valid metadata.item_id; ignoring"
@@ -360,13 +407,9 @@ async fn handle_transfer_event(
                 .await;
             }
             CashoutStatus::Approved => {
-                let transfer_id = object
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default();
                 if !transfer_id.is_empty() {
                     cashout_repo
-                        .mark_processing(request_id, transfer_id, "stripe-webhook")
+                        .mark_processing(request_id, &transfer_id, "stripe-webhook")
                         .await
                         .map_err(|e| e.to_string())?;
                 }
@@ -459,6 +502,7 @@ async fn notify_payout_result(
 mod tests {
     use super::classify_app_error;
     use super::event_account_id;
+    use super::event_transfer_id;
     use super::WebhookError;
     use jambo_core::error::AppError;
 
@@ -507,5 +551,36 @@ mod tests {
     fn event_account_id_returns_none_when_missing() {
         let event = serde_json::json!({ "type": "v2.core.account.updated" });
         assert_eq!(event_account_id(&event), None);
+    }
+
+    #[test]
+    fn event_transfer_id_reads_thin_event_related_object() {
+        let event = serde_json::json!({
+            "related_object": { "id": "tr_thin", "type": "transfer" }
+        });
+        assert_eq!(event_transfer_id(&event), Some("tr_thin"));
+    }
+
+    #[test]
+    fn event_transfer_id_reads_snapshot_data_object() {
+        let event = serde_json::json!({
+            "data": { "object": { "id": "tr_snapshot" } }
+        });
+        assert_eq!(event_transfer_id(&event), Some("tr_snapshot"));
+    }
+
+    #[test]
+    fn event_transfer_id_prefers_thin_over_snapshot() {
+        let event = serde_json::json!({
+            "related_object": { "id": "tr_thin" },
+            "data": { "object": { "id": "tr_snapshot" } }
+        });
+        assert_eq!(event_transfer_id(&event), Some("tr_thin"));
+    }
+
+    #[test]
+    fn event_transfer_id_returns_none_when_missing() {
+        let event = serde_json::json!({ "type": "v1.transfer.created" });
+        assert_eq!(event_transfer_id(&event), None);
     }
 }

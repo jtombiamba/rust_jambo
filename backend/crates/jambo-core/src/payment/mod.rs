@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 pub use paypal::{CaptureResult, PaymentService};
-pub use stripe::{verify_stripe_signature, AccountDetails, StripeService};
+pub use stripe::{verify_stripe_signature, AccountDetails, StripeService, TransferDetails};
 
 use crate::config::Config;
 
@@ -129,6 +129,10 @@ pub trait PaymentServiceTrait: Send + Sync {
         amount_eur_cents: i32,
         item_id: &str,
     ) -> Result<String, String>;
+
+    /// Fetch a Stripe Transfer by id (used to reconcile thin transfer webhooks,
+    /// which carry only the transfer id). PayPal does not support transfers.
+    async fn retrieve_transfer(&self, transfer_id: &str) -> Result<TransferDetails, String>;
 }
 
 /// Build the configured payment provider behind the trait seam.

@@ -170,3 +170,32 @@ fn test_parse_account_details_empty_defaults() {
     assert!(details.errors.is_empty());
     assert!(details.disabled_reason.is_none());
 }
+
+#[test]
+fn test_parse_transfer_details_reads_id_and_item_id() {
+    let transfer = serde_json::json!({
+        "id": "tr_1",
+        "metadata": { "item_id": "123e4567-e89b-12d3-a456-426614174000" }
+    });
+    let details = parse_transfer_details(&transfer);
+    assert_eq!(details.id, "tr_1");
+    assert_eq!(
+        details.item_id,
+        Some("123e4567-e89b-12d3-a456-426614174000".to_string())
+    );
+}
+
+#[test]
+fn test_parse_transfer_details_missing_metadata_defaults() {
+    let transfer = serde_json::json!({ "id": "tr_1" });
+    let details = parse_transfer_details(&transfer);
+    assert_eq!(details.id, "tr_1");
+    assert_eq!(details.item_id, None);
+}
+
+#[test]
+fn test_parse_transfer_details_empty_defaults() {
+    let details = parse_transfer_details(&serde_json::json!({}));
+    assert_eq!(details.id, "");
+    assert_eq!(details.item_id, None);
+}

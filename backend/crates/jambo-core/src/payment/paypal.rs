@@ -368,6 +368,13 @@ impl PaymentServiceTrait for PaymentService {
     ) -> Result<String, String> {
         Err("not supported by paypal".to_string())
     }
+
+    async fn retrieve_transfer(
+        &self,
+        _transfer_id: &str,
+    ) -> Result<super::TransferDetails, String> {
+        Err("not supported by paypal".to_string())
+    }
 }
 
 #[cfg(test)]

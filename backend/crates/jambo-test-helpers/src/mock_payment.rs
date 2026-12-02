@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use jambo_core::payment::{
     AccountDetails, CaptureResult, CheckoutContext, CheckoutCreated, ConnectAccountParams,
-    PaymentProviderKind, PaymentServiceTrait,
+    PaymentProviderKind, PaymentServiceTrait, TransferDetails,
 };
 
 /// Configurable `PaymentServiceTrait` mock used across API handler tests.
@@ -21,6 +21,7 @@ pub struct MockPaymentService {
     create_account_link_result: Mutex<Option<Result<String, String>>>,
     create_transfer_result: Mutex<Option<Result<String, String>>>,
     retrieve_account_result: Mutex<Option<Result<AccountDetails, String>>>,
+    retrieve_transfer_result: Mutex<Option<Result<TransferDetails, String>>>,
 }
 
 impl MockPaymentService {
@@ -35,6 +36,7 @@ impl MockPaymentService {
             create_account_link_result: Mutex::new(None),
             create_transfer_result: Mutex::new(None),
             retrieve_account_result: Mutex::new(None),
+            retrieve_transfer_result: Mutex::new(None),
         }
     }
 
@@ -75,6 +77,10 @@ impl MockPaymentService {
 
     pub fn set_retrieve_account_result(&self, r: Result<AccountDetails, String>) {
         *self.retrieve_account_result.lock().unwrap() = Some(r);
+    }
+
+    pub fn set_retrieve_transfer_result(&self, r: Result<TransferDetails, String>) {
+        *self.retrieve_transfer_result.lock().unwrap() = Some(r);
     }
 }
 
@@ -179,5 +185,16 @@ impl PaymentServiceTrait for MockPaymentService {
             .unwrap()
             .take()
             .unwrap_or(Ok("tr_mock".into()))
+    }
+
+    async fn retrieve_transfer(&self, _transfer_id: &str) -> Result<TransferDetails, String> {
+        self.retrieve_transfer_result
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or(Ok(TransferDetails {
+                id: "tr_mock".into(),
+                item_id: None,
+            }))
     }
 }

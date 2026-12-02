@@ -4,7 +4,7 @@ use crate::api::webhooks::stripe_webhook;
 use actix_web::{test, web, App};
 use hmac::{Hmac, Mac};
 use jambo_core::config::Config;
-use jambo_core::payment::PaymentServiceTrait;
+use jambo_core::payment::{PaymentServiceTrait, TransferDetails};
 use jambo_db::models::{
     CashoutRequest, CashoutStatus, ConnectAccountStatus, PayoutMethod, PlayerProfile, PlayerType,
     User,
@@ -106,6 +106,18 @@ async fn make_app(
     Error = actix_web::Error,
 > {
     let payment_service: Arc<dyn PaymentServiceTrait> = Arc::new(MockPaymentService::configured());
+    make_app_with_payment(config, db, payment_service).await
+}
+
+async fn make_app_with_payment(
+    config: Config,
+    db: sea_orm::DatabaseConnection,
+    payment_service: Arc<dyn PaymentServiceTrait>,
+) -> impl actix_web::dev::Service<
+    actix_http::Request,
+    Response = actix_web::dev::ServiceResponse,
+    Error = actix_web::Error,
+> {
     let (email_queue, _rx) = EmailQueue::channel();
     test::init_service(
         App::new()
@@ -414,6 +426,98 @@ async fn stripe_webhook_transfer_reversed_refunds() {
             "id": "tr_test",
             "metadata": { "item_id": request_id.to_string() }
         } }
+    })
+    .to_string();
+
+    let req = test::TestRequest::post()
+        .uri("/webhooks/stripe")
+        .insert_header((
+            "Stripe-Signature",
+            signature_header(WEBHOOK_SECRET, &payload),
+        ))
+        .set_payload(payload)
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 200);
+}
+
+#[actix_web::test]
+async fn stripe_webhook_transfer_created_thin_event_marks_paid() {
+    let user_id = Uuid::now_v7();
+    let request_id = Uuid::now_v7();
+    let request = make_cashout_request(request_id, user_id, CashoutStatus::Processing);
+    let user = make_user(user_id, None, ConnectAccountStatus::Verified);
+
+    let db = MockDatabase::new(DatabaseBackend::Postgres)
+        .append_exec_results(vec![MockExecResult {
+            last_insert_id: 0,
+            rows_affected: 1,
+        }])
+        .append_query_results(vec![vec![request.clone()], vec![request]])
+        .append_query_results(vec![vec![user]])
+        .into_connection();
+
+    let payment = MockPaymentService::configured();
+    payment.set_retrieve_transfer_result(Ok(TransferDetails {
+        id: "tr_test".to_string(),
+        item_id: Some(request_id.to_string()),
+    }));
+    let app = make_app_with_payment(config_with_secret(), db, Arc::new(payment)).await;
+
+    let payload = serde_json::json!({
+        "type": "v1.transfer.created",
+        "related_object": { "id": "tr_test", "type": "transfer" }
+    })
+    .to_string();
+
+    let req = test::TestRequest::post()
+        .uri("/webhooks/stripe")
+        .insert_header((
+            "Stripe-Signature",
+            signature_header(WEBHOOK_SECRET, &payload),
+        ))
+        .set_payload(payload)
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 200);
+}
+
+#[actix_web::test]
+async fn stripe_webhook_transfer_reversed_thin_event_refunds() {
+    let user_id = Uuid::now_v7();
+    let request_id = Uuid::now_v7();
+    let request = make_cashout_request(request_id, user_id, CashoutStatus::Processing);
+    let user = make_user(user_id, None, ConnectAccountStatus::Verified);
+
+    let db = MockDatabase::new(DatabaseBackend::Postgres)
+        .append_exec_results(vec![
+            MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 1,
+            },
+            MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 1,
+            },
+            MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 1,
+            },
+        ])
+        .append_query_results(vec![vec![request.clone()], vec![request]])
+        .append_query_results(vec![vec![user]])
+        .into_connection();
+
+    let payment = MockPaymentService::configured();
+    payment.set_retrieve_transfer_result(Ok(TransferDetails {
+        id: "tr_test".to_string(),
+        item_id: Some(request_id.to_string()),
+    }));
+    let app = make_app_with_payment(config_with_secret(), db, Arc::new(payment)).await;
+
+    let payload = serde_json::json!({
+        "type": "v1.transfer.reversed",
+        "related_object": { "id": "tr_test", "type": "transfer" }
     })
     .to_string();
 

@@ -474,6 +474,10 @@ impl PaymentServiceTrait for StripeService {
     ) -> Result<String, String> {
         StripeService::create_transfer(self, account_id, amount_eur_cents, item_id).await
     }
+
+    async fn retrieve_transfer(&self, transfer_id: &str) -> Result<TransferDetails, String> {
+        StripeService::retrieve_transfer(self, transfer_id).await
+    }
 }
 
 /// Verify a Stripe webhook signature header against the raw request payload.
@@ -540,6 +544,10 @@ pub fn verify_stripe_signature(
 
     Ok(())
 }
+
+mod transfer;
+
+pub use transfer::{parse_transfer_details, TransferDetails};
 
 #[cfg(test)]
 mod tests;
