@@ -55,7 +55,7 @@ continue. A winner holding an unclaimed combination ends the game as a Kora.
 ## Cashout
 
 - Request a cashout from your profile and choose how many credits to withdraw.
-- 250 credits = 1 EUR; amounts must be a whole multiple of 250 (min 250 credits).
+- 300 credits = 1 EUR; amounts must be a whole multiple of 300 (min 300 credits).
 - Starting cap: €20 per payout.
 - Payouts go to a PayPal email or a linked Stripe Connect bank account.
 - While a request is pending, the credits are reserved and your account is
@@ -433,7 +433,7 @@ The backend accepts **68 environment variables** (see `backend/src/config.rs`). 
 | Redis | `REDIS_URL` (optional) |
 | Auth | `JWT_SECRET`, `JWT_EXPIRY_HOURS` |
 | Game | `GAME_STALENESS_THRESHOLD_SECS`, staleness alert/kick timers |
-| Credits | `DEFAULT_CREDIT`, `FREEZE_DURATION_SECS`, unfreeze/topup amounts (`TOPUP_CREDIT_AMOUNT`, `TOPUP_MONTHLY_LIMIT_EUR_CENTS`) |
+| Credits | `DEFAULT_CREDIT`, `FREEZE_DURATION_SECS`, unfreeze/topup amounts (`TOPUP_CREDIT_AMOUNT`, `TOPUP_CREDITS_PER_EUR`, `TOPUP_MONTHLY_LIMIT_EUR_CENTS`, `CASHOUT_CREDITS_PER_EUR`, `CASHOUT_MIN_CREDITS`) |
 | PayPal | `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`, `PAYPAL_MODE` |
 | Stripe | `PAYMENT_PROVIDER`, `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_CONNECT_CLIENT_ID`, `STRIPE_TOPUP_BUNDLES_EUR_CENTS`, `STRIPE_UNFREEZE_AMOUNT_EUR` |
 | Rate Limits | 12 parameters for auth/contact endpoints |

@@ -6,8 +6,8 @@ const baseProps = {
   open: true,
   config: {
     enabled: true,
-    minCredits: 250,
-    creditsPerEur: 250,
+    minCredits: 300,
+    creditsPerEur: 300,
     maxEurCents: 2000,
   },
   credits: '250',

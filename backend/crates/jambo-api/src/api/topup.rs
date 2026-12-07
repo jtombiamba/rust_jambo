@@ -91,7 +91,7 @@ pub async fn create_topup_order(
         Ok(a) => a,
         Err(e) => return e.error_response(),
     };
-    let credit_add = credits_for_amount(amount_eur_cents, config.cashout_credits_per_eur);
+    let credit_add = credits_for_amount(amount_eur_cents, config.topup_credits_per_eur);
 
     let profile_repo = jambo_db::repositories::PlayerProfileRepository::new(db.get_ref().clone());
     let profile = match profile_repo.find_by_user_id(auth_user.user_id).await {

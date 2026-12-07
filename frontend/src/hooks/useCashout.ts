@@ -10,7 +10,8 @@ export function useCashout(fetchData: () => void, showToast: (msg: string) => vo
   const [cashoutConfig, setCashoutConfig] = useState<CashoutConfig | null>(null)
   const [cashoutOpen, setCashoutOpen] = useState(false)
   const [cashoutCredits, setCashoutCredits] = useState('')
-  const [cashoutMethod, setCashoutMethod] = useState<'paypal_email' | 'stripe_connect'>('paypal_email')
+  // const [cashoutMethod, setCashoutMethod] = useState<'paypal_email' | 'stripe_connect'>('paypal_email')
+  const [cashoutMethod, setCashoutMethod] = useState('stripe_connect')
   const [cashoutDestination, setCashoutDestination] = useState('')
   const [cashoutConnecting, setCashoutConnecting] = useState(false)
   const [cashoutSubmitting, setCashoutSubmitting] = useState(false)
@@ -47,7 +48,7 @@ export function useCashout(fetchData: () => void, showToast: (msg: string) => vo
 
   const openCashoutModal = () => {
     setCashoutCredits('')
-    setCashoutMethod('paypal_email')
+    setCashoutMethod('stripe_connect')
     setCashoutDestination('')
     setCashoutError(null)
     setCashoutOpen(true)

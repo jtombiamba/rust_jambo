@@ -55,7 +55,7 @@ export default function AccountMenu({
       >
         {t('account.accountSettings')}
       </button>
-      <button type="button" disabled className={itemClass}>
+      {/* <button type="button" disabled className={itemClass}>
         {t('account.notifications')}
       </button>
       <button type="button" disabled className={itemClass}>
@@ -63,7 +63,7 @@ export default function AccountMenu({
       </button>
       <button type="button" disabled className={itemClass}>
         {t('account.security2fa')}
-      </button>
+      </button> */}
       <button
         type="button"
         onClick={() => {

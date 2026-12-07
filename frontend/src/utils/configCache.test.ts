@@ -7,8 +7,8 @@ const validConfig: ClientConfig = {
   bot_thinking_delay_ms: 1500,
   round_pause_delay_ms: 2500,
   cashout_enabled: true,
-  cashout_min_credits: 250,
-  cashout_credits_per_eur: 250,
+  cashout_min_credits: 300,
+  cashout_credits_per_eur: 300,
   cashout_max_eur_cents: 2000,
 }
 

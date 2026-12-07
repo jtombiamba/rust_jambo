@@ -298,7 +298,7 @@
     "specialCardsKora": "If the final winner holds an unclaimed combination, the game ends as a Kora.",
     "cashout": "Cashout",
     "cashoutText1": "Request a cashout from your profile and choose the amount of credits to withdraw.",
-    "cashoutText2": "250 credits = 1 EUR; the amount must be a whole multiple of 250 credits (minimum 250).",
+    "cashoutText2": "300 credits = 1 EUR; the amount must be a whole multiple of 300 credits (minimum 300).",
     "cashoutText3": "A €20 limit applies for now.",
     "cashoutText4": "You provide a PayPal email to receive your payout.",
     "cashoutText5": "While your request is pending, the credits are reserved and your account is locked from playing until an admin approves or rejects it.",

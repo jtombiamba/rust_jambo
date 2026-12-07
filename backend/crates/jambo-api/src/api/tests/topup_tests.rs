@@ -50,10 +50,22 @@ async fn make_topup_app(
     Response = actix_web::dev::ServiceResponse,
     Error = actix_web::Error,
 > {
+    make_topup_app_with_config(payment, db, Config::default()).await
+}
+
+async fn make_topup_app_with_config(
+    payment: Arc<dyn jambo_core::payment::PaymentServiceTrait>,
+    db: sea_orm::DatabaseConnection,
+    config: Config,
+) -> impl actix_web::dev::Service<
+    actix_http::Request,
+    Response = actix_web::dev::ServiceResponse,
+    Error = actix_web::Error,
+> {
     actix_web::test::init_service(
         actix_web::App::new()
             .app_data(web::Data::new(payment))
-            .app_data(web::Data::new(Config::default()))
+            .app_data(web::Data::new(config))
             .app_data(web::Data::new(None::<RedisClient>))
             .app_data(web::Data::new(db))
             .service(web::resource("/topup").route(web::post().to(create_topup_order)))
@@ -232,6 +244,43 @@ async fn create_topup_order_stripe_bundle_success() {
     let body: serde_json::Value = actix_web::test::read_body_json(resp).await;
     assert_eq!(body["order_id"], "ORDER_1");
     assert_eq!(body["redirect_url"], "https://checkout.stripe.com/approve");
+}
+
+#[actix_web::test]
+async fn create_topup_order_uses_topup_credits_per_eur_not_cashout_rate() {
+    let user_id = Uuid::new_v4();
+    let payment = Arc::new(MockPaymentService::configured());
+    payment.set_provider(jambo_core::payment::PaymentProviderKind::Stripe);
+
+    let mut config = Config::default();
+    config.topup_credits_per_eur = 260;
+    config.cashout_credits_per_eur = 300;
+
+    let db = MockDatabase::new(DatabaseBackend::Postgres)
+        .append_query_results(vec![vec![make_profile(user_id, 100)]])
+        .append_query_results(vec![Vec::<TopupTransaction>::new()])
+        .into_connection();
+    let app = make_topup_app_with_config(payment.clone(), db, config).await;
+
+    let user = authenticated_user();
+    let req = actix_web::test::TestRequest::post()
+        .uri("/topup")
+        .set_json(serde_json::json!({ "amount_eur_cents": 500 }))
+        .to_request();
+    req.extensions_mut().insert(user);
+
+    let resp = actix_web::test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 200);
+
+    // 500 cents at the topup rate (260 cr/€) yields 1300 credits. If the
+    // handler still used the cashout rate (300) it would mint 1500 instead.
+    let ctx = payment
+        .last_checkout_ctx()
+        .expect("checkout context captured");
+    assert_eq!(
+        ctx.metadata.get("credits").map(String::as_str),
+        Some("1300")
+    );
 }
 
 #[actix_web::test]

@@ -302,7 +302,7 @@
     "specialCardsKora": "Si le vainqueur final détient une combinaison non revendiquée, la partie se termine en Kora.",
     "cashout": "Retrait",
     "cashoutText1": "Demandez un retrait depuis votre profil et choisissez le montant de crédits à retirer.",
-    "cashoutText2": "250 crédits = 1 EUR ; le montant doit être un multiple entier de 250 crédits (minimum 250).",
+    "cashoutText2": "300 crédits = 1 EUR ; le montant doit être un multiple entier de 300 crédits (minimum 300).",
     "cashoutText3": "Une limite de 20 € s'applique pour le moment.",
     "cashoutText4": "Vous fournissez un email PayPal pour recevoir votre paiement.",
     "cashoutText5": "Tant que votre demande est en attente, les crédits sont réservés et votre compte est bloqué jusqu'à ce qu'un administrateur l'approuve ou la rejette.",

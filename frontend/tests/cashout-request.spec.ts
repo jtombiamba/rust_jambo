@@ -43,8 +43,8 @@ test.describe('Cashout request from profile', () => {
           bot_thinking_delay_ms: 800,
           round_pause_delay_ms: 2500,
           cashout_enabled: true,
-          cashout_min_credits: 250,
-          cashout_credits_per_eur: 250,
+          cashout_min_credits: 300,
+          cashout_credits_per_eur: 300,
           cashout_max_eur_cents: 2000,
         }),
       }),
@@ -109,7 +109,7 @@ test.describe('Cashout request from profile', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             id: 'cashout-1',
-            credits: 250,
+            credits: 300,
             amount_eur_cents: 100,
             status: 'requested',
           }),
@@ -129,7 +129,7 @@ test.describe('Cashout request from profile', () => {
     await page.getByRole('button', { name: 'Menu' }).click();
     await page.getByRole('button', { name: 'Withdraw / Cashout' }).click();
 
-    await page.getByLabel('Credits to withdraw').fill('250');
+    await page.getByLabel('Credits to withdraw').fill('300');
     await page.getByLabel('PayPal email').fill('payer@example.com');
     await page.getByRole('button', { name: 'Submit request' }).click();
 
@@ -144,7 +144,7 @@ test.describe('Cashout request from profile', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             id: 'cashout-1',
-            credits: 250,
+            credits: 300,
             amount_eur_cents: 100,
             status: 'requested',
           }),
@@ -157,7 +157,7 @@ test.describe('Cashout request from profile', () => {
           items: [
             {
               id: 'cashout-1',
-              credits: 250,
+              credits: 300,
               amount_eur_cents: 100,
               status: 'requested',
               payout_method: 'paypal_email',

@@ -60,6 +60,7 @@ pub struct Config {
     pub stripe_unfreeze_amount_eur: String,
     pub stripe_version: String,
     pub topup_credit_amount: i32,
+    pub topup_credits_per_eur: i32,
     pub topup_monthly_limit_eur_cents: i32,
     pub benchmark_api_token: String,
     pub rate_limit_default_max_requests: u64,
@@ -214,6 +215,7 @@ impl std::fmt::Debug for Config {
             )
             .field("stripe_version", &self.stripe_version)
             .field("topup_credit_amount", &self.topup_credit_amount)
+            .field("topup_credits_per_eur", &self.topup_credits_per_eur)
             .field(
                 "topup_monthly_limit_eur_cents",
                 &self.topup_monthly_limit_eur_cents,
@@ -352,6 +354,40 @@ fn resolve_cashout_admin_email(lookup: impl Fn(&str) -> Option<String>) -> Strin
     "noreply@example.com".to_string()
 }
 
+/// Validate credit-rate configuration invariants so a misconfigured
+/// environment fails fast at startup instead of silently producing wrong
+/// topup/cashout conversions.
+///
+/// Pure so it can be unit-tested without mutating process-wide environment
+/// variables.
+fn validate_credit_rates(
+    topup_credits_per_eur: i32,
+    cashout_credits_per_eur: i32,
+    cashout_min_credits: i32,
+) -> Result<(), ConfigError> {
+    if topup_credits_per_eur <= 0 {
+        return Err(ConfigError::Message(
+            "TOPUP_CREDITS_PER_EUR must be positive".into(),
+        ));
+    }
+    if cashout_credits_per_eur <= 0 {
+        return Err(ConfigError::Message(
+            "CASHOUT_CREDITS_PER_EUR must be positive".into(),
+        ));
+    }
+    if cashout_min_credits <= 0 {
+        return Err(ConfigError::Message(
+            "CASHOUT_MIN_CREDITS must be positive".into(),
+        ));
+    }
+    if cashout_min_credits % cashout_credits_per_eur != 0 {
+        return Err(ConfigError::Message(
+            "CASHOUT_MIN_CREDITS must be a multiple of CASHOUT_CREDITS_PER_EUR".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
         dotenv::dotenv().ok();
@@ -412,6 +448,7 @@ impl Config {
             .set_default("stripe_unfreeze_amount_eur", "1.25")?
             .set_default("stripe_version", "2026-11-18.endive")?
             .set_default("topup_credit_amount", "250")?
+            .set_default("topup_credits_per_eur", "250")?
             .set_default("topup_monthly_limit_eur_cents", "10000")?
             .set_default("benchmark_api_token", "")?
             .set_default("cors_allowed_origins", "http://localhost:5173")?
@@ -447,8 +484,8 @@ impl Config {
             .set_default("run_completion_max_retries", "3")?
             .set_default("redis_subscriber_retry_max_delay_secs", "30")?
             .set_default("cashout_enabled", "false")?
-            .set_default("cashout_credits_per_eur", "250")?
-            .set_default("cashout_min_credits", "250")?
+            .set_default("cashout_credits_per_eur", "300")?
+            .set_default("cashout_min_credits", "300")?
             .set_default("cashout_max_eur_cents", "2000")?
             .set_default("cashout_admin_email", "")?
             .set_default("cashout_auto_reject_after_secs", "86400")?
@@ -459,6 +496,12 @@ impl Config {
         if settings.cashout_admin_email.trim().is_empty() {
             settings.cashout_admin_email = cashout_admin_email_from_env();
         }
+
+        validate_credit_rates(
+            settings.topup_credits_per_eur,
+            settings.cashout_credits_per_eur,
+            settings.cashout_min_credits,
+        )?;
 
         Ok(settings)
     }
@@ -647,6 +690,10 @@ impl Config {
                 .unwrap_or_else(|_| "250".to_string())
                 .parse()
                 .unwrap_or(250),
+            topup_credits_per_eur: env::var("TOPUP_CREDITS_PER_EUR")
+                .unwrap_or_else(|_| "250".to_string())
+                .parse()
+                .unwrap_or(250),
             topup_monthly_limit_eur_cents: env::var("TOPUP_MONTHLY_LIMIT_EUR_CENTS")
                 .unwrap_or_else(|_| "10000".to_string())
                 .parse()
@@ -787,13 +834,13 @@ impl Config {
                 .parse()
                 .unwrap_or(false),
             cashout_credits_per_eur: env::var("CASHOUT_CREDITS_PER_EUR")
-                .unwrap_or_else(|_| "250".to_string())
+                .unwrap_or_else(|_| "300".to_string())
                 .parse()
-                .unwrap_or(250),
+                .unwrap_or(300),
             cashout_min_credits: env::var("CASHOUT_MIN_CREDITS")
-                .unwrap_or_else(|_| "250".to_string())
+                .unwrap_or_else(|_| "300".to_string())
                 .parse()
-                .unwrap_or(250),
+                .unwrap_or(300),
             cashout_max_eur_cents: env::var("CASHOUT_MAX_EUR_CENTS")
                 .unwrap_or_else(|_| "2000".to_string())
                 .parse()
@@ -859,5 +906,41 @@ mod tests {
     fn falls_back_to_default_when_nothing_set() {
         let resolve = resolve_cashout_admin_email(lookup_from(&[]));
         assert_eq!(resolve, "noreply@example.com");
+    }
+
+    #[test]
+    fn accepts_valid_credit_rates() {
+        assert!(validate_credit_rates(250, 300, 300).is_ok());
+        assert!(validate_credit_rates(260, 292, 292).is_ok());
+    }
+
+    #[test]
+    fn rejects_non_positive_topup_credits_per_eur() {
+        assert!(validate_credit_rates(0, 300, 300).is_err());
+        assert!(validate_credit_rates(-250, 300, 300).is_err());
+    }
+
+    #[test]
+    fn rejects_non_positive_cashout_credits_per_eur() {
+        assert!(validate_credit_rates(250, 0, 300).is_err());
+        assert!(validate_credit_rates(250, -300, 300).is_err());
+    }
+
+    #[test]
+    fn rejects_non_positive_cashout_min_credits() {
+        assert!(validate_credit_rates(250, 300, 0).is_err());
+        assert!(validate_credit_rates(250, 300, -300).is_err());
+    }
+
+    #[test]
+    fn rejects_cashout_min_credits_not_multiple_of_rate() {
+        assert!(validate_credit_rates(250, 300, 250).is_err());
+        assert!(validate_credit_rates(250, 300, 599).is_err());
+    }
+
+    #[test]
+    fn accepts_cashout_min_credits_as_exact_multiple() {
+        assert!(validate_credit_rates(250, 300, 600).is_ok());
+        assert!(validate_credit_rates(250, 300, 300).is_ok());
     }
 }

@@ -5,7 +5,8 @@ interface CashoutModalProps {
   open: boolean
   config: CashoutConfig
   credits: string
-  method: 'paypal_email' | 'stripe_connect'
+  // method: 'paypal_email' | 'stripe_connect'
+  method: string
   destination: string
   connectAccountStatus: string | null
   connecting: boolean
@@ -13,7 +14,8 @@ interface CashoutModalProps {
   error: string | null
   onClose: () => void
   onCreditsChange: (value: string) => void
-  onMethodChange: (value: 'paypal_email' | 'stripe_connect') => void
+  // onMethodChange: (value: 'paypal_email' | 'stripe_connect') => void
+  onMethodChange: (value: 'stripe_connect') => void
   onDestinationChange: (value: string) => void
   onConnectBank: () => void
   onSubmit: () => void
@@ -32,13 +34,15 @@ export default function CashoutModal({
   onClose,
   onCreditsChange,
   onMethodChange,
-  onDestinationChange,
+  // onDestinationChange,
   onConnectBank,
   onSubmit,
 }: CashoutModalProps) {
   const { t } = useTranslation()
 
   if (!open) return null
+
+  console.log("dt", destination);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
@@ -85,7 +89,8 @@ export default function CashoutModal({
           <select
             id="cashout-method"
             value={method}
-            onChange={(e) => onMethodChange(e.target.value as 'paypal_email' | 'stripe_connect')}
+            // onChange={(e) => onMethodChange(e.target.value as 'paypal_email' | 'stripe_connect')}
+            onChange={(e) => onMethodChange(e.target.value as 'stripe_connect')}
             className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-green-500"
           >
             <option value="paypal_email">{t('dashboard.cashoutMethodPaypal')}</option>
@@ -93,7 +98,7 @@ export default function CashoutModal({
           </select>
         </div>
 
-        {method === 'paypal_email' ? (
+        {/* {method === 'paypal_email' ? (
           <div className="mb-4">
             <label htmlFor="cashout-paypal-email" className="block text-sm font-medium text-gray-700 mb-1">
               {t('dashboard.cashoutPaypalEmail')}
@@ -107,7 +112,8 @@ export default function CashoutModal({
               className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-green-500"
             />
           </div>
-        ) : connectAccountStatus === 'verified' ? (
+        ) : */}
+        {connectAccountStatus === 'verified' ? (
           <div className="mb-4 flex items-center gap-2 p-3 bg-green-100 text-green-700 rounded">
             <svg
               className="w-5 h-5 shrink-0"

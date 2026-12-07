@@ -14,6 +14,7 @@ use jambo_core::payment::{
 pub struct MockPaymentService {
     configured: bool,
     provider: Mutex<PaymentProviderKind>,
+    last_checkout_ctx: Mutex<Option<CheckoutContext>>,
     create_checkout_result: Mutex<Option<Result<CheckoutCreated, String>>>,
     capture_order_result: Mutex<Option<Result<CaptureResult, String>>>,
     create_payout_result: Mutex<Option<Result<String, String>>>,
@@ -29,6 +30,7 @@ impl MockPaymentService {
         Self {
             configured: true,
             provider: Mutex::new(PaymentProviderKind::Paypal),
+            last_checkout_ctx: Mutex::new(None),
             create_checkout_result: Mutex::new(None),
             capture_order_result: Mutex::new(None),
             create_payout_result: Mutex::new(None),
@@ -49,6 +51,10 @@ impl MockPaymentService {
 
     pub fn set_provider(&self, p: PaymentProviderKind) {
         *self.provider.lock().unwrap() = p;
+    }
+
+    pub fn last_checkout_ctx(&self) -> Option<CheckoutContext> {
+        self.last_checkout_ctx.lock().unwrap().clone()
     }
 
     pub fn set_capture_order_result(&self, r: Result<CaptureResult, String>) {
@@ -101,7 +107,8 @@ impl PaymentServiceTrait for MockPaymentService {
         self.configured
     }
 
-    async fn create_checkout(&self, _ctx: &CheckoutContext) -> Result<CheckoutCreated, String> {
+    async fn create_checkout(&self, ctx: &CheckoutContext) -> Result<CheckoutCreated, String> {
+        *self.last_checkout_ctx.lock().unwrap() = Some(ctx.clone());
         self.create_checkout_result
             .lock()
             .unwrap()
