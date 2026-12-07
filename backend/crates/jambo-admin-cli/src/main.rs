@@ -50,6 +50,18 @@ enum Command {
         status: Option<String>,
         #[arg(long)]
         user: Option<String>,
+        #[arg(long)]
+        created_from: Option<String>,
+        #[arg(long)]
+        created_to: Option<String>,
+        #[arg(long)]
+        processed_from: Option<String>,
+        #[arg(long)]
+        processed_to: Option<String>,
+        #[arg(long)]
+        processed_only: bool,
+        #[arg(long)]
+        unprocessed_only: bool,
     },
     /// Show a cashout request with a fraud cross-check report.
     CashoutShow { id: Uuid },
@@ -120,9 +132,30 @@ async fn run(cli: Cli) -> Result<(), String> {
             )
             .await
         }
-        Command::CashoutList { status, user } => {
+        Command::CashoutList {
+            status,
+            user,
+            created_from,
+            created_to,
+            processed_from,
+            processed_to,
+            processed_only,
+            unprocessed_only,
+        } => {
             let _admin = authenticate(&admin_repo).await?;
-            cashout::cashout_list(&db, &cli.format, status, user).await
+            cashout::cashout_list(
+                &db,
+                &cli.format,
+                status,
+                user,
+                created_from,
+                created_to,
+                processed_from,
+                processed_to,
+                processed_only,
+                unprocessed_only,
+            )
+            .await
         }
         Command::CashoutShow { id } => {
             let _admin = authenticate(&admin_repo).await?;

@@ -223,7 +223,9 @@ pub(crate) async fn resolve_user(user_repo: &UserRepository, input: &str) -> Res
     Ok(user.id)
 }
 
-fn parse_date(input: Option<String>) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
+pub(crate) fn parse_date(
+    input: Option<String>,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
     match input {
         None => Ok(None),
         Some(s) => chrono::DateTime::parse_from_rfc3339(&s)

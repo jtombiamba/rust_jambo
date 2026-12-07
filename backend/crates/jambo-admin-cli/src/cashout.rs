@@ -3,15 +3,24 @@ use uuid::Uuid;
 use jambo_core::config::Config;
 use jambo_core::payment::{PaymentService, StripeService};
 use jambo_db::models::{CashoutStatus, PayoutMethod};
-use jambo_db::repositories::{AdminReportRepository, CashoutRepository, UserRepository};
+use jambo_db::repositories::{
+    AdminReportRepository, CashoutListFilter, CashoutRepository, UserRepository,
+};
 
-use super::refund::{print_report_table, resolve_user};
+use super::refund::{parse_date, print_report_table, resolve_user};
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn cashout_list(
     db: &sea_orm::DatabaseConnection,
     format: &str,
     status: Option<String>,
     user: Option<String>,
+    created_from: Option<String>,
+    created_to: Option<String>,
+    processed_from: Option<String>,
+    processed_to: Option<String>,
+    processed_only: bool,
+    unprocessed_only: bool,
 ) -> Result<(), String> {
     println!("listing cashout requests");
     let repo = CashoutRepository::new(db.clone());
@@ -26,8 +35,22 @@ pub(crate) async fn cashout_list(
         Some(s) => Some(parse_status(&s)?),
         None => None,
     };
+    if processed_only && unprocessed_only {
+        return Err("--processed-only and --unprocessed-only are mutually exclusive".to_string());
+    }
+
+    let filter = CashoutListFilter {
+        status,
+        user_id,
+        created_at_gte: parse_date(created_from)?,
+        created_at_lte: parse_date(created_to)?,
+        processed_at_gte: parse_date(processed_from)?,
+        processed_at_lte: parse_date(processed_to)?,
+        processed_at_not_null: processed_only,
+        processed_at_is_null: unprocessed_only,
+    };
     let (requests, _total) = repo
-        .list_paginated(status, user_id, 1, 1000)
+        .list_filtered(&filter, 1, 1000)
         .await
         .map_err(|e| format!("db: {e}"))?;
 
@@ -193,6 +216,7 @@ fn parse_status(s: &str) -> Result<CashoutStatus, String> {
         "requested" => Ok(CashoutStatus::Requested),
         "approved" => Ok(CashoutStatus::Approved),
         "rejected" => Ok(CashoutStatus::Rejected),
+        "processing" => Ok(CashoutStatus::Processing),
         "paid" => Ok(CashoutStatus::Paid),
         _ => Err(format!("invalid status '{s}'")),
     }
@@ -207,7 +231,24 @@ mod tests {
         assert_eq!(parse_status("requested").unwrap(), CashoutStatus::Requested);
         assert_eq!(parse_status("approved").unwrap(), CashoutStatus::Approved);
         assert_eq!(parse_status("rejected").unwrap(), CashoutStatus::Rejected);
+        assert_eq!(
+            parse_status("processing").unwrap(),
+            CashoutStatus::Processing
+        );
         assert_eq!(parse_status("paid").unwrap(), CashoutStatus::Paid);
         assert!(parse_status("nope").is_err());
+    }
+
+    #[test]
+    fn filter_default_is_empty() {
+        let f = CashoutListFilter::default();
+        assert!(f.status.is_none());
+        assert!(f.user_id.is_none());
+        assert!(f.created_at_gte.is_none());
+        assert!(f.created_at_lte.is_none());
+        assert!(f.processed_at_gte.is_none());
+        assert!(f.processed_at_lte.is_none());
+        assert!(!f.processed_at_not_null);
+        assert!(!f.processed_at_is_null);
     }
 }
