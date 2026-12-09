@@ -86,7 +86,7 @@
   "cashout.connect_bank_first": "Connectez d'abord votre compte bancaire via Stripe avant de demander un retrait",
   "cashout.connect_verification_pending": "Votre compte Stripe n'est pas encore vérifié. Veuillez d'abord terminer l'intégration",
   "cashout.stripe_connect_unavailable": "Les retraits Stripe Connect ne sont pas disponibles pour le moment",
-  "validation.missing_field": "Champ obligatoire manquant : {0}",
+  "validation.missing_field": "Champ obligatoire manquant: {0}",
   "validation.card_index_range": "Index de carte {0} hors plage valide (0-31)",
   "validation.invalid_player_type": "Type de joueur invalide : {0}",
   "validation.invalid_game_mode": "game_mode doit être ‘solo’ ou ‘multiplayer’",

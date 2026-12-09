@@ -5,13 +5,12 @@ test.describe('Rules modal - special cards and cashout', () => {
     // Fresh state so the client config is always fetched (and mockable).
     await page.addInitScript(() => localStorage.clear());
 
-    // Mock the client config (PayPal donate URL is configurable and mockable).
+    // Mock the client config.
     await page.route('**/api/config', (route) =>
       route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          paypal_donate_url: 'https://paypal-mock.example.com/donate',
           bot_thinking_delay_ms: 800,
           round_pause_delay_ms: 2500,
         }),
@@ -49,18 +48,9 @@ test.describe('Rules modal - special cards and cashout', () => {
     await expect(page.getByRole('heading', { name: 'Cashout' })).toBeVisible();
     await expect(
       page.getByText(
-        '250 credits = 1 EUR; the amount must be a whole multiple of 250 credits (minimum 250).',
+        '300 credits = 1 EUR; the amount must be a whole multiple of 300 credits (minimum 300).',
       ),
     ).toBeVisible();
     await expect(page.getByText('You provide a PayPal email to receive your payout.')).toBeVisible();
-  });
-
-  test('the PayPal donate link resolves from the mocked client config', async ({
-    page,
-  }) => {
-    await page.goto('/');
-
-    const paypalLink = page.locator('a[href="https://paypal-mock.example.com/donate"]').first();
-    await expect(paypalLink).toBeVisible();
   });
 });

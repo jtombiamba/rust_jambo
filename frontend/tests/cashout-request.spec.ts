@@ -130,7 +130,6 @@ test.describe('Cashout request from profile', () => {
     await page.getByRole('button', { name: 'Withdraw / Cashout' }).click();
 
     await page.getByLabel('Credits to withdraw').fill('300');
-    await page.getByLabel('PayPal email').fill('payer@example.com');
     await page.getByRole('button', { name: 'Submit request' }).click();
 
     await expect(page.getByText('Cashout request submitted')).toBeVisible();

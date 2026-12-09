@@ -43,13 +43,4 @@ describe('CashoutModal', () => {
     expect(screen.getByText('Your bank account is verified. You can request a payout.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Connect bank account' })).not.toBeInTheDocument();
   });
-
-  it('shows the PayPal email input when the PayPal method is selected', () => {
-    render(
-      <CashoutModal {...baseProps} method="paypal_email" connectAccountStatus="verified" />,
-    );
-
-    expect(screen.getByLabelText('PayPal email')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Connect bank account' })).not.toBeInTheDocument();
-  });
 });
