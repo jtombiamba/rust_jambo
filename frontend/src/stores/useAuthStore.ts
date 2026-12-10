@@ -8,6 +8,7 @@ export interface UserInfo {
   pseudo: string
   email: string
   language?: string
+  stripe_connect_account_status?: string
 }
 
 export type AuthView = 'choice' | 'register' | 'login' | 'forgot-password'
@@ -38,6 +39,7 @@ interface AuthState {
   setAuthView: (view: AuthView) => void
   clearPendingInvite: () => void
   setFrozenUntil: (frozenUntil: string | null) => void
+  setUserEmail: (email: string) => void
   checkAuth: () => Promise<void>
   register: (data: RegisterPayload) => Promise<boolean>
   login: (data: LoginPayload) => Promise<boolean>
@@ -60,6 +62,8 @@ export const useAuthStore = create<AuthState>((set) => ({
   setAuthView: (view) => set({ authView: view, authError: null }),
   clearPendingInvite: () => set({ pendingInviteMessage: null }),
   setFrozenUntil: (frozenUntil) => set({ frozenUntil }),
+  setUserEmail: (email) =>
+    set((state) => ({ user: state.user ? { ...state.user, email } : state.user })),
 
   checkAuth: async () => {
     try {

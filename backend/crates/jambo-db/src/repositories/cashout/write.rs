@@ -1,23 +1,15 @@
 use sea_orm::{
-    sea_query::Expr, ActiveModelTrait, ColumnTrait, DatabaseConnection, DatabaseTransaction, DbErr,
-    EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
+    sea_query::Expr, ActiveModelTrait, ColumnTrait, DatabaseTransaction, DbErr, EntityTrait,
+    QueryFilter, Set, TransactionTrait,
 };
 use uuid::Uuid;
 
-use crate::models::{cashout_request, player_profile, CashoutRequest, CashoutStatus};
-use crate::traits::{CashoutRepoTrait, CashoutRequestError};
-
-#[derive(Debug, Clone)]
-pub struct CashoutRepository {
-    connection: DatabaseConnection,
-}
+use crate::models::{cashout_request, player_profile, CashoutRequest, CashoutStatus, PayoutMethod};
+use crate::repositories::cashout::CashoutRepository;
+use crate::traits::CashoutRequestError;
 
 #[allow(dead_code)]
 impl CashoutRepository {
-    pub fn new(connection: DatabaseConnection) -> Self {
-        Self { connection }
-    }
-
     /// Atomically reserve credits, create the request, and lock the account.
     #[tracing::instrument(skip(self), fields(db.statement, db.rows_affected))]
     pub async fn request(
@@ -25,7 +17,8 @@ impl CashoutRepository {
         user_id: Uuid,
         credits: i32,
         amount_eur_cents: i32,
-        paypal_email: &str,
+        payout_method: PayoutMethod,
+        payout_destination: &str,
     ) -> Result<CashoutRequest, CashoutRequestError> {
         let txn = self.connection.begin().await?;
 
@@ -49,7 +42,14 @@ impl CashoutRepository {
         }
 
         let request = self
-            .create_in_txn(&txn, user_id, credits, amount_eur_cents, paypal_email)
+            .create_in_txn(
+                &txn,
+                user_id,
+                credits,
+                amount_eur_cents,
+                payout_method,
+                payout_destination,
+            )
             .await?;
 
         self.lock_user_in_txn(&txn, user_id, now).await?;
@@ -103,7 +103,8 @@ impl CashoutRepository {
         user_id: Uuid,
         credits: i32,
         amount_eur_cents: i32,
-        paypal_email: &str,
+        payout_method: PayoutMethod,
+        payout_destination: &str,
     ) -> Result<CashoutRequest, DbErr> {
         let now = chrono::Utc::now();
         cashout_request::ActiveModel {
@@ -112,8 +113,9 @@ impl CashoutRepository {
             credits: Set(credits),
             amount_eur_cents: Set(amount_eur_cents),
             status: Set(CashoutStatus::Requested),
-            paypal_email: Set(paypal_email.to_string()),
-            paypal_payout_batch_id: Set(None),
+            payout_method: Set(payout_method),
+            payout_destination: Set(payout_destination.to_string()),
+            payout_reference: Set(None),
             admin_note: Set(None),
             processed_by: Set(None),
             created_at: Set(now),
@@ -122,62 +124,6 @@ impl CashoutRepository {
         }
         .insert(txn)
         .await
-    }
-
-    #[tracing::instrument(skip(self), fields(db.statement, db.rows_affected))]
-    pub async fn find_by_id(&self, id: Uuid) -> Result<Option<CashoutRequest>, DbErr> {
-        cashout_request::Entity::find_by_id(id)
-            .one(&self.connection)
-            .await
-    }
-
-    #[tracing::instrument(skip(txn), fields(db.statement, db.rows_affected))]
-    pub async fn find_by_id_in_txn(
-        &self,
-        txn: &DatabaseTransaction,
-        id: Uuid,
-    ) -> Result<Option<CashoutRequest>, DbErr> {
-        cashout_request::Entity::find_by_id(id).one(txn).await
-    }
-
-    #[tracing::instrument(skip(self), fields(db.statement, db.rows_affected))]
-    pub async fn list_paginated(
-        &self,
-        status: Option<CashoutStatus>,
-        user_id: Option<Uuid>,
-        page: u64,
-        per_page: u64,
-    ) -> Result<(Vec<CashoutRequest>, u64), DbErr> {
-        let mut query = cashout_request::Entity::find();
-        if let Some(status) = status {
-            query = query.filter(cashout_request::Column::Status.eq(status));
-        }
-        if let Some(user_id) = user_id {
-            query = query.filter(cashout_request::Column::UserId.eq(user_id));
-        }
-
-        let total = query.clone().count(&self.connection).await?;
-        let offset = page.saturating_sub(1) * per_page;
-        let items = query
-            .order_by_desc(cashout_request::Column::CreatedAt)
-            .offset(offset)
-            .limit(per_page)
-            .all(&self.connection)
-            .await?;
-
-        Ok((items, total))
-    }
-
-    #[tracing::instrument(skip(self), fields(db.statement, db.rows_affected))]
-    pub async fn list_requested_older_than(
-        &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Vec<CashoutRequest>, DbErr> {
-        cashout_request::Entity::find()
-            .filter(cashout_request::Column::Status.eq(CashoutStatus::Requested))
-            .filter(cashout_request::Column::CreatedAt.lte(cutoff))
-            .all(&self.connection)
-            .await
     }
 
     /// Auto-reject every requested cashout older than `cutoff`, refunding the
@@ -259,9 +205,10 @@ impl CashoutRepository {
         Ok(())
     }
 
-    /// Mark a request paid with the PayPal payout batch id.
+    /// Mark a request paid with the payout reference (PayPal batch id or Stripe
+    /// transfer id).
     #[tracing::instrument(skip(self), fields(db.statement, db.rows_affected))]
-    pub async fn mark_paid(&self, id: Uuid, payout_batch_id: &str, by: &str) -> Result<(), DbErr> {
+    pub async fn mark_paid(&self, id: Uuid, payout_reference: &str, by: &str) -> Result<(), DbErr> {
         let txn = self.connection.begin().await?;
         let request = self
             .find_by_id_in_txn(&txn, id)
@@ -273,8 +220,14 @@ impl CashoutRepository {
                 "request must be 'approved' before it can be paid".to_string(),
             ));
         }
-        self.mark_paid_in_txn(&txn, &request, payout_batch_id, by)
-            .await?;
+        self.mark_paid_in_txn(
+            &txn,
+            &request,
+            payout_reference,
+            by,
+            CashoutStatus::Approved,
+        )
+        .await?;
         txn.commit().await?;
         Ok(())
     }
@@ -288,8 +241,15 @@ impl CashoutRepository {
         note: &str,
         processed_by: &str,
     ) -> Result<(), DbErr> {
-        self.finalize_in_txn(txn, request, CashoutStatus::Approved, note, processed_by)
-            .await
+        self.finalize_in_txn(
+            txn,
+            request,
+            CashoutStatus::Approved,
+            note,
+            processed_by,
+            &[CashoutStatus::Requested],
+        )
+        .await
     }
 
     /// Reject a pending request, refund the reserved credits, and unlock the
@@ -304,21 +264,32 @@ impl CashoutRepository {
     ) -> Result<(), DbErr> {
         self.credit_user_in_txn(txn, request.user_id, request.credits)
             .await?;
-        self.finalize_in_txn(txn, request, CashoutStatus::Rejected, note, processed_by)
-            .await
+        self.finalize_in_txn(
+            txn,
+            request,
+            CashoutStatus::Rejected,
+            note,
+            processed_by,
+            &[CashoutStatus::Requested, CashoutStatus::Approved],
+        )
+        .await
     }
 
-    /// Mark a request paid with the PayPal payout batch id.
+    /// Mark a request paid with the payout reference (PayPal batch id or Stripe
+    /// transfer id). `expected_from` is the status the row must currently hold
+    /// for the transition to apply; it differs by caller (`Approved` for the
+    /// manual/PayPal path, `Processing` for the Stripe webhook path).
     #[tracing::instrument(skip(txn), fields(db.statement, db.rows_affected))]
     pub async fn mark_paid_in_txn(
         &self,
         txn: &DatabaseTransaction,
         request: &CashoutRequest,
-        payout_batch_id: &str,
+        payout_reference: &str,
         processed_by: &str,
+        expected_from: CashoutStatus,
     ) -> Result<(), DbErr> {
         let now = chrono::Utc::now();
-        cashout_request::Entity::update_many()
+        let result = cashout_request::Entity::update_many()
             .col_expr(
                 cashout_request::Column::Status,
                 Expr::cust_with_values(
@@ -329,37 +300,40 @@ impl CashoutRepository {
                 ),
             )
             .col_expr(
-                cashout_request::Column::PaypalPayoutBatchId,
-                sea_orm::sea_query::Expr::value(payout_batch_id.to_string()),
+                cashout_request::Column::PayoutReference,
+                Expr::value(payout_reference.to_string()),
             )
             .col_expr(
                 cashout_request::Column::ProcessedBy,
-                sea_orm::sea_query::Expr::value(processed_by.to_string()),
+                Expr::value(processed_by.to_string()),
             )
-            .col_expr(
-                cashout_request::Column::ProcessedAt,
-                sea_orm::sea_query::Expr::value(now),
-            )
-            .col_expr(
-                cashout_request::Column::UpdatedAt,
-                sea_orm::sea_query::Expr::value(now),
-            )
+            .col_expr(cashout_request::Column::ProcessedAt, Expr::value(now))
+            .col_expr(cashout_request::Column::UpdatedAt, Expr::value(now))
             .filter(cashout_request::Column::Id.eq(request.id))
+            .filter(cashout_request::Column::Status.eq(expected_from))
             .exec(txn)
             .await?;
+        // Optimistic lock: if a concurrent transition (e.g. transfer.failed)
+        // already moved the row, the update matches no rows and must not run.
+        if result.rows_affected != 1 {
+            return Err(DbErr::Custom(
+                "request is not in the expected status to be marked paid".to_string(),
+            ));
+        }
         Ok(())
     }
 
-    async fn finalize_in_txn(
+    pub(crate) async fn finalize_in_txn(
         &self,
         txn: &DatabaseTransaction,
         request: &CashoutRequest,
         status: CashoutStatus,
         note: &str,
         processed_by: &str,
+        source_statuses: &[CashoutStatus],
     ) -> Result<(), DbErr> {
         let now = chrono::Utc::now();
-        cashout_request::Entity::update_many()
+        let result = cashout_request::Entity::update_many()
             .col_expr(
                 cashout_request::Column::Status,
                 Expr::cust_with_values(
@@ -369,32 +343,32 @@ impl CashoutRepository {
             )
             .col_expr(
                 cashout_request::Column::AdminNote,
-                sea_orm::sea_query::Expr::value(note.to_string()),
+                Expr::value(note.to_string()),
             )
             .col_expr(
                 cashout_request::Column::ProcessedBy,
-                sea_orm::sea_query::Expr::value(processed_by.to_string()),
+                Expr::value(processed_by.to_string()),
             )
-            .col_expr(
-                cashout_request::Column::ProcessedAt,
-                sea_orm::sea_query::Expr::value(now),
-            )
-            .col_expr(
-                cashout_request::Column::UpdatedAt,
-                sea_orm::sea_query::Expr::value(now),
-            )
+            .col_expr(cashout_request::Column::ProcessedAt, Expr::value(now))
+            .col_expr(cashout_request::Column::UpdatedAt, Expr::value(now))
             .filter(cashout_request::Column::Id.eq(request.id))
-            .filter(
-                cashout_request::Column::Status
-                    .is_in([CashoutStatus::Requested, CashoutStatus::Approved]),
-            )
+            .filter(cashout_request::Column::Status.is_in(source_statuses.iter().copied()))
             .exec(txn)
             .await?;
+        // Optimistic lock: the row must still be in one of the expected source
+        // statuses. If a concurrent transition moved it first, the refund (in
+        // reject/fail callers) must roll back, so we must not unlock or report
+        // success.
+        if result.rows_affected != 1 {
+            return Err(DbErr::Custom(
+                "request is not in an expected status for this transition".to_string(),
+            ));
+        }
         self.unlock_user_in_txn(txn, request.user_id).await?;
         Ok(())
     }
 
-    async fn credit_user_in_txn(
+    pub(crate) async fn credit_user_in_txn(
         &self,
         txn: &DatabaseTransaction,
         user_id: Uuid,
@@ -416,7 +390,7 @@ impl CashoutRepository {
         Ok(())
     }
 
-    async fn unlock_user_in_txn(
+    pub(crate) async fn unlock_user_in_txn(
         &self,
         txn: &DatabaseTransaction,
         user_id: Uuid,
@@ -432,30 +406,5 @@ impl CashoutRepository {
             .exec(txn)
             .await?;
         Ok(())
-    }
-}
-
-#[async_trait::async_trait]
-#[allow(dead_code)]
-impl CashoutRepoTrait for CashoutRepository {
-    async fn list_paginated(
-        &self,
-        user_id: Uuid,
-        page: u64,
-        per_page: u64,
-    ) -> Result<(Vec<CashoutRequest>, u64), DbErr> {
-        self.list_paginated(None, Some(user_id), page, per_page)
-            .await
-    }
-
-    async fn request(
-        &self,
-        user_id: Uuid,
-        credits: i32,
-        amount_eur_cents: i32,
-        paypal_email: &str,
-    ) -> Result<CashoutRequest, CashoutRequestError> {
-        self.request(user_id, credits, amount_eur_cents, paypal_email)
-            .await
     }
 }

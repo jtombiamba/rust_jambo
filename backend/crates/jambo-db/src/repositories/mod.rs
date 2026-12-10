@@ -34,4 +34,4 @@ pub use user::UserRepository;
 pub use admin_key::AdminKeyRepository;
 #[allow(unused_imports)]
 pub use admin_report::AdminReportRepository;
-pub use cashout::CashoutRepository;
+pub use cashout::{CashoutListFilter, CashoutRepository};

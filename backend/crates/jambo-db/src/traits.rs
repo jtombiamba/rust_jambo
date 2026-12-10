@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::models::game_invite;
 use crate::models::{
     CashoutRequest, Game, GameCard, GameRun, GameRunEvent, GameRunGame, GameRunPlayer, GameStatus,
-    Player, PlayerProfile, PlayerType, RunStatus, User,
+    PayoutMethod, Player, PlayerProfile, PlayerType, RunStatus, User,
 };
 
 use jambo_types::dashboard::GameFilter;
@@ -28,8 +28,8 @@ pub trait UserRepoTrait: Send + Sync {
     ) -> Result<(User, PlayerProfile), DbErr>;
     async fn update_password_hash(&self, id: Uuid, hash: &str) -> Result<User, DbErr>;
     async fn update_last_ip_hash(&self, id: Uuid, hash: &str) -> Result<User, DbErr>;
-    #[allow(dead_code)]
     async fn update_language(&self, id: Uuid, language: &str) -> Result<User, DbErr>;
+    async fn update_email(&self, id: Uuid, email: &str) -> Result<User, DbErr>;
 }
 
 #[async_trait]
@@ -305,6 +305,7 @@ pub trait CashoutRepoTrait: Send + Sync {
         user_id: Uuid,
         credits: i32,
         amount_eur_cents: i32,
-        paypal_email: &str,
+        payout_method: PayoutMethod,
+        payout_destination: &str,
     ) -> Result<CashoutRequest, CashoutRequestError>;
 }

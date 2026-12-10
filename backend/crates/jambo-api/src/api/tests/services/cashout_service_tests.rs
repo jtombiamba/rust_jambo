@@ -2,7 +2,7 @@ use crate::api::services::cashout_service::{is_valid_email, validate_credits, Ca
 use async_trait::async_trait;
 use jambo_core::config::Config;
 use jambo_core::error::AppError;
-use jambo_db::models::{CashoutRequest, CashoutStatus};
+use jambo_db::models::{CashoutRequest, CashoutStatus, PayoutMethod};
 use jambo_db::traits::{CashoutRepoTrait, CashoutRequestError};
 use sea_orm::DbErr;
 use std::sync::{Arc, Mutex};
@@ -75,10 +75,11 @@ fn request(credits: i32, status: CashoutStatus) -> jambo_db::models::CashoutRequ
         id: Uuid::new_v4(),
         user_id: Uuid::new_v4(),
         credits,
-        amount_eur_cents: credits / 250 * 100,
+        amount_eur_cents: credits / 300 * 100,
         status,
-        paypal_email: "a@b.co".to_string(),
-        paypal_payout_batch_id: None,
+        payout_method: PayoutMethod::PaypalEmail,
+        payout_destination: "a@b.co".to_string(),
+        payout_reference: None,
         admin_note: None,
         processed_by: None,
         created_at: chrono::Utc::now(),
@@ -105,7 +106,8 @@ impl CashoutRepoTrait for MockRepo {
         _user_id: Uuid,
         _credits: i32,
         _amount_eur_cents: i32,
-        _paypal_email: &str,
+        _payout_method: PayoutMethod,
+        _payout_destination: &str,
     ) -> Result<jambo_db::models::CashoutRequest, CashoutRequestError> {
         if *self.fail.lock().unwrap() {
             return Err(CashoutRequestError::Locked);
@@ -126,12 +128,12 @@ async fn request_cashout_disabled_returns_forbidden() {
     cfg.cashout_enabled = false;
     let repo = Arc::new(MockRepo {
         fail: Mutex::new(false),
-        request: Mutex::new(Some(request(250, CashoutStatus::Requested))),
+        request: Mutex::new(Some(request(300, CashoutStatus::Requested))),
         list: Mutex::new(vec![]),
     });
     let service = CashoutService::new(repo, cfg);
     let err = service
-        .request_cashout(Uuid::new_v4(), 250, "a@b.co")
+        .request_cashout(Uuid::new_v4(), 300, PayoutMethod::PaypalEmail, "a@b.co")
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::Forbidden(_)));
@@ -141,15 +143,15 @@ async fn request_cashout_disabled_returns_forbidden() {
 async fn request_cashout_success_maps_response() {
     let repo = Arc::new(MockRepo {
         fail: Mutex::new(false),
-        request: Mutex::new(Some(request(250, CashoutStatus::Requested))),
+        request: Mutex::new(Some(request(300, CashoutStatus::Requested))),
         list: Mutex::new(vec![]),
     });
     let service = CashoutService::new(repo, enabled_config());
     let resp = service
-        .request_cashout(Uuid::new_v4(), 250, "a@b.co")
+        .request_cashout(Uuid::new_v4(), 300, PayoutMethod::PaypalEmail, "a@b.co")
         .await
         .unwrap();
-    assert_eq!(resp.credits, 250);
+    assert_eq!(resp.credits, 300);
     assert_eq!(resp.amount_eur_cents, 100);
     assert_eq!(resp.status, "requested");
 }
@@ -163,7 +165,7 @@ async fn request_cashout_maps_locked_error() {
     });
     let service = CashoutService::new(repo, enabled_config());
     let err = service
-        .request_cashout(Uuid::new_v4(), 250, "a@b.co")
+        .request_cashout(Uuid::new_v4(), 300, PayoutMethod::PaypalEmail, "a@b.co")
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::Conflict(_)));
@@ -174,7 +176,7 @@ async fn list_cashouts_returns_items() {
     let repo = Arc::new(MockRepo {
         fail: Mutex::new(true),
         request: Mutex::new(None),
-        list: Mutex::new(vec![request(250, CashoutStatus::Requested)]),
+        list: Mutex::new(vec![request(300, CashoutStatus::Requested)]),
     });
     let service = CashoutService::new(repo, enabled_config());
     let resp = service.list_cashouts(Uuid::new_v4(), 1, 10).await.unwrap();

@@ -25,8 +25,6 @@ fn unconfigured_payment_service() -> Arc<dyn jambo_core::payment::PaymentService
         "".to_string(),
         "".to_string(),
         "sandbox".to_string(),
-        "1.00".to_string(),
-        "1.00".to_string(),
         "https://api-m.sandbox.paypal.com".to_string(),
         "https://api-m.paypal.com".to_string(),
     ))
@@ -52,10 +50,22 @@ async fn make_topup_app(
     Response = actix_web::dev::ServiceResponse,
     Error = actix_web::Error,
 > {
+    make_topup_app_with_config(payment, db, Config::default()).await
+}
+
+async fn make_topup_app_with_config(
+    payment: Arc<dyn jambo_core::payment::PaymentServiceTrait>,
+    db: sea_orm::DatabaseConnection,
+    config: Config,
+) -> impl actix_web::dev::Service<
+    actix_http::Request,
+    Response = actix_web::dev::ServiceResponse,
+    Error = actix_web::Error,
+> {
     actix_web::test::init_service(
         actix_web::App::new()
             .app_data(web::Data::new(payment))
-            .app_data(web::Data::new(Config::default()))
+            .app_data(web::Data::new(config))
             .app_data(web::Data::new(None::<RedisClient>))
             .app_data(web::Data::new(db))
             .service(web::resource("/topup").route(web::post().to(create_topup_order)))
@@ -187,6 +197,7 @@ async fn create_topup_order_unconfigured_returns_500() {
     let user = authenticated_user();
     let req = actix_web::test::TestRequest::post()
         .uri("/topup")
+        .set_json(serde_json::json!({ "amount_eur_cents": 100 }))
         .to_request();
     req.extensions_mut().insert(user);
 
@@ -194,6 +205,98 @@ async fn create_topup_order_unconfigured_returns_500() {
     assert_eq!(resp.status(), 500);
     let body: serde_json::Value = actix_web::test::read_body_json(resp).await;
     assert_eq!(body["success"], false);
+}
+
+#[actix_web::test]
+async fn create_topup_order_invalid_bundle_returns_400() {
+    let payment = Arc::new(MockPaymentService::configured());
+    payment.set_provider(jambo_core::payment::PaymentProviderKind::Stripe);
+    let db = MockDatabase::new(DatabaseBackend::Postgres).into_connection();
+    let app = make_topup_app(payment, db).await;
+    let user = authenticated_user();
+    let req = actix_web::test::TestRequest::post()
+        .uri("/topup")
+        .set_json(serde_json::json!({ "amount_eur_cents": 100 }))
+        .to_request();
+    req.extensions_mut().insert(user);
+    let resp = actix_web::test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 400);
+}
+
+#[actix_web::test]
+async fn create_topup_order_stripe_bundle_success() {
+    let user_id = Uuid::new_v4();
+    let payment = Arc::new(MockPaymentService::configured());
+    payment.set_provider(jambo_core::payment::PaymentProviderKind::Stripe);
+    let db = MockDatabase::new(DatabaseBackend::Postgres)
+        .append_query_results(vec![vec![make_profile(user_id, 100)]])
+        .append_query_results(vec![Vec::<TopupTransaction>::new()])
+        .into_connection();
+    let app = make_topup_app(payment, db).await;
+    let user = authenticated_user();
+    let req = actix_web::test::TestRequest::post()
+        .uri("/topup")
+        .set_json(serde_json::json!({ "amount_eur_cents": 500 }))
+        .to_request();
+    req.extensions_mut().insert(user);
+    let resp = actix_web::test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 200);
+    let body: serde_json::Value = actix_web::test::read_body_json(resp).await;
+    assert_eq!(body["order_id"], "ORDER_1");
+    assert_eq!(body["redirect_url"], "https://checkout.stripe.com/approve");
+}
+
+#[actix_web::test]
+async fn create_topup_order_uses_topup_credits_per_eur_not_cashout_rate() {
+    let user_id = Uuid::new_v4();
+    let payment = Arc::new(MockPaymentService::configured());
+    payment.set_provider(jambo_core::payment::PaymentProviderKind::Stripe);
+
+    let mut config = Config::default();
+    config.topup_credits_per_eur = 260;
+    config.cashout_credits_per_eur = 300;
+
+    let db = MockDatabase::new(DatabaseBackend::Postgres)
+        .append_query_results(vec![vec![make_profile(user_id, 100)]])
+        .append_query_results(vec![Vec::<TopupTransaction>::new()])
+        .into_connection();
+    let app = make_topup_app_with_config(payment.clone(), db, config).await;
+
+    let user = authenticated_user();
+    let req = actix_web::test::TestRequest::post()
+        .uri("/topup")
+        .set_json(serde_json::json!({ "amount_eur_cents": 500 }))
+        .to_request();
+    req.extensions_mut().insert(user);
+
+    let resp = actix_web::test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 200);
+
+    // 500 cents at the topup rate (260 cr/€) yields 1300 credits. If the
+    // handler still used the cashout rate (300) it would mint 1500 instead.
+    let ctx = payment
+        .last_checkout_ctx()
+        .expect("checkout context captured");
+    assert_eq!(
+        ctx.metadata.get("credits").map(String::as_str),
+        Some("1300")
+    );
+}
+
+#[actix_web::test]
+async fn capture_topup_order_rejected_for_stripe_provider() {
+    let payment = Arc::new(MockPaymentService::configured());
+    payment.set_provider(jambo_core::payment::PaymentProviderKind::Stripe);
+    let db = MockDatabase::new(DatabaseBackend::Postgres).into_connection();
+    let app = make_topup_app(payment, db).await;
+    let user = authenticated_user();
+    let req = actix_web::test::TestRequest::post()
+        .uri("/topup/capture")
+        .set_json(serde_json::json!({ "order_id": "ORDER_1" }))
+        .to_request();
+    req.extensions_mut().insert(user);
+    let resp = actix_web::test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 400);
 }
 
 #[actix_web::test]
@@ -247,6 +350,7 @@ async fn create_topup_order_success() {
     let user = authenticated_user();
     let req = actix_web::test::TestRequest::post()
         .uri("/topup")
+        .set_json(serde_json::json!({ "amount_eur_cents": 100 }))
         .to_request();
     req.extensions_mut().insert(user);
     let resp = actix_web::test::call_service(&app, req).await;
@@ -264,6 +368,7 @@ async fn create_topup_order_profile_not_found_returns_404() {
     let user = authenticated_user();
     let req = actix_web::test::TestRequest::post()
         .uri("/topup")
+        .set_json(serde_json::json!({ "amount_eur_cents": 100 }))
         .to_request();
     req.extensions_mut().insert(user);
     let resp = actix_web::test::call_service(&app, req).await;
@@ -282,6 +387,7 @@ async fn create_topup_order_frozen_returns_403() {
     let user = authenticated_user();
     let req = actix_web::test::TestRequest::post()
         .uri("/topup")
+        .set_json(serde_json::json!({ "amount_eur_cents": 100 }))
         .to_request();
     req.extensions_mut().insert(user);
     let resp = actix_web::test::call_service(&app, req).await;
@@ -298,6 +404,7 @@ async fn create_topup_order_credit_depleted_returns_400() {
     let user = authenticated_user();
     let req = actix_web::test::TestRequest::post()
         .uri("/topup")
+        .set_json(serde_json::json!({ "amount_eur_cents": 100 }))
         .to_request();
     req.extensions_mut().insert(user);
     let resp = actix_web::test::call_service(&app, req).await;
@@ -315,6 +422,7 @@ async fn create_topup_order_monthly_limit_returns_400() {
     let user = authenticated_user();
     let req = actix_web::test::TestRequest::post()
         .uri("/topup")
+        .set_json(serde_json::json!({ "amount_eur_cents": 100 }))
         .to_request();
     req.extensions_mut().insert(user);
     let resp = actix_web::test::call_service(&app, req).await;
@@ -394,7 +502,7 @@ async fn capture_topup_order_success() {
 async fn create_topup_order_paypal_failure_returns_500() {
     let user_id = Uuid::new_v4();
     let payment = Arc::new(MockPaymentService::configured());
-    payment.set_create_topup_order_result(Err("paypal down".to_string()));
+    payment.set_create_checkout_result(Err("paypal down".to_string()));
     let db = MockDatabase::new(DatabaseBackend::Postgres)
         .append_query_results(vec![vec![make_profile(user_id, 100)]])
         .append_query_results(vec![Vec::<TopupTransaction>::new()])
@@ -403,6 +511,7 @@ async fn create_topup_order_paypal_failure_returns_500() {
     let user = authenticated_user();
     let req = actix_web::test::TestRequest::post()
         .uri("/topup")
+        .set_json(serde_json::json!({ "amount_eur_cents": 100 }))
         .to_request();
     req.extensions_mut().insert(user);
     let resp = actix_web::test::call_service(&app, req).await;

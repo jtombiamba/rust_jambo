@@ -212,6 +212,7 @@ impl ResponseError for AppError {
         HttpResponse::build(status).json(ApiErrorResponse {
             success: false,
             error: error_message,
+            code: Some(self.message_key().to_string()),
             field: None,
             source: self.source().to_string(),
             request_id,
@@ -328,7 +329,7 @@ mod tests {
     async fn validation_error_translates_with_param() {
         let err = ValidationError::MissingField("pseudo".to_string());
         let body = error_body(AppError::Validation(err), Lang::Fr).await;
-        assert_eq!(body["error"], "Champ obligatoire manquant\u{a0}: pseudo");
+        assert_eq!(body["error"], "Champ obligatoire manquant: pseudo");
     }
 
     #[actix_web::test]

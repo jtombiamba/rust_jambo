@@ -467,6 +467,9 @@ ADMIN_CLI_KEYPASS=... cargo run --bin admin-cli -- keys list
    payouts to succeed.
 2. Players request a cashout from their profile (`POST /api/me/cashout`),
    providing a PayPal email. Credits are reserved and the account is locked.
+   A notification is sent to the player, and an alert is sent to the
+   `CASHOUT_ADMIN_EMAIL` mailbox (falling back to `CONTACT_TO_EMAIL` then
+   `SMTP_FROM_EMAIL` when empty).
 3. Review and action requests from the CLI:
 
 ```bash

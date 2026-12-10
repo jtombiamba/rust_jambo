@@ -121,6 +121,21 @@ pub fn configure(cfg: &mut web::ServiceConfig, state: &AppState) {
                                 .wrap(reset_pw_limiter.clone())
                                 .route(web::post().to(jambo_api::api::auth::reset_password)),
                         )
+                        .service(
+                            web::resource("/change-password")
+                                .wrap(auth_mw.clone())
+                                .route(web::post().to(jambo_api::api::auth::change_password)),
+                        )
+                        .service(
+                            web::resource("/change-email")
+                                .wrap(auth_mw.clone())
+                                .route(web::post().to(jambo_api::api::auth::change_email)),
+                        )
+                        .service(
+                            web::resource("/language")
+                                .wrap(auth_mw.clone())
+                                .route(web::post().to(jambo_api::api::auth::set_language)),
+                        )
                         .route("/logout", web::post().to(jambo_api::api::auth::logout))
                         .service(
                             web::resource("/me")
@@ -191,6 +206,10 @@ pub fn configure(cfg: &mut web::ServiceConfig, state: &AppState) {
                         .route(
                             "/cashout",
                             web::get().to(jambo_api::api::cashout::list_cashouts),
+                        )
+                        .route(
+                            "/payout/onboarding",
+                            web::post().to(jambo_api::api::cashout::payout_onboarding),
                         )
                         .route("/rooms", web::post().to(room::create_room))
                         .route("/rooms", web::get().to(room::list_rooms))
@@ -273,6 +292,29 @@ pub fn configure(cfg: &mut web::ServiceConfig, state: &AppState) {
                             web::get().to(jambo_api::api::topup::paypal_cancel_topup),
                         ),
                 )
+                .service(
+                    web::scope("/stripe")
+                        .route(
+                            "/return",
+                            web::get().to(jambo_api::api::unfreeze::stripe_return),
+                        )
+                        .route(
+                            "/cancel",
+                            web::get().to(jambo_api::api::unfreeze::stripe_cancel),
+                        )
+                        .route(
+                            "/topup/return",
+                            web::get().to(jambo_api::api::topup::stripe_return_topup),
+                        )
+                        .route(
+                            "/topup/cancel",
+                            web::get().to(jambo_api::api::topup::stripe_cancel_topup),
+                        ),
+                )
+                .service(web::scope("/webhooks").route(
+                    "/stripe",
+                    web::post().to(jambo_api::api::webhooks::stripe_webhook),
+                ))
                 .configure(|cfg| {
                     if state.config.benchmark_mode {
                         cfg.service(

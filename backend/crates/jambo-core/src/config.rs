@@ -50,8 +50,17 @@ pub struct Config {
     pub paypal_topup_amount_eur: String,
     pub paypal_sandbox_url: String,
     pub paypal_live_url: String,
-    pub paypal_donate_url: String,
+    pub payment_provider: String,
+    pub stripe_secret_key: String,
+    pub stripe_publishable_key: String,
+    pub stripe_webhook_secret: String,
+    pub stripe_connect_client_id: String,
+    pub stripe_connect_account_country: String,
+    pub stripe_topup_bundles_eur_cents: String,
+    pub stripe_unfreeze_amount_eur: String,
+    pub stripe_version: String,
     pub topup_credit_amount: i32,
+    pub topup_credits_per_eur: i32,
     pub topup_monthly_limit_eur_cents: i32,
     pub benchmark_api_token: String,
     pub rate_limit_default_max_requests: u64,
@@ -187,7 +196,26 @@ impl std::fmt::Debug for Config {
             .field("paypal_topup_amount_eur", &self.paypal_topup_amount_eur)
             .field("paypal_sandbox_url", &self.paypal_sandbox_url)
             .field("paypal_live_url", &self.paypal_live_url)
+            .field("payment_provider", &self.payment_provider)
+            .field("stripe_secret_key", &"***")
+            .field("stripe_publishable_key", &self.stripe_publishable_key)
+            .field("stripe_webhook_secret", &"***")
+            .field("stripe_connect_client_id", &self.stripe_connect_client_id)
+            .field(
+                "stripe_connect_account_country",
+                &self.stripe_connect_account_country,
+            )
+            .field(
+                "stripe_topup_bundles_eur_cents",
+                &self.stripe_topup_bundles_eur_cents,
+            )
+            .field(
+                "stripe_unfreeze_amount_eur",
+                &self.stripe_unfreeze_amount_eur,
+            )
+            .field("stripe_version", &self.stripe_version)
             .field("topup_credit_amount", &self.topup_credit_amount)
+            .field("topup_credits_per_eur", &self.topup_credits_per_eur)
             .field(
                 "topup_monthly_limit_eur_cents",
                 &self.topup_monthly_limit_eur_cents,
@@ -303,6 +331,63 @@ impl std::fmt::Debug for Config {
     }
 }
 
+/// Resolve the admin mailbox that receives cashout notifications.
+///
+/// Prefers the dedicated `CASHOUT_ADMIN_EMAIL`, then falls back to the contact
+/// address and finally the SMTP sender so an operator always receives the alert
+/// even when the dedicated variable is unset or left empty.
+fn cashout_admin_email_from_env() -> String {
+    resolve_cashout_admin_email(|key| env::var(key).ok())
+}
+
+/// Pure core of [`cashout_admin_email_from_env`] so the fallback chain can be
+/// unit-tested without mutating process-wide environment variables.
+fn resolve_cashout_admin_email(lookup: impl Fn(&str) -> Option<String>) -> String {
+    for key in ["CASHOUT_ADMIN_EMAIL", "CONTACT_TO_EMAIL", "SMTP_FROM_EMAIL"] {
+        if let Some(value) = lookup(key) {
+            let value = value.trim().to_string();
+            if !value.is_empty() {
+                return value;
+            }
+        }
+    }
+    "noreply@example.com".to_string()
+}
+
+/// Validate credit-rate configuration invariants so a misconfigured
+/// environment fails fast at startup instead of silently producing wrong
+/// topup/cashout conversions.
+///
+/// Pure so it can be unit-tested without mutating process-wide environment
+/// variables.
+fn validate_credit_rates(
+    topup_credits_per_eur: i32,
+    cashout_credits_per_eur: i32,
+    cashout_min_credits: i32,
+) -> Result<(), ConfigError> {
+    if topup_credits_per_eur <= 0 {
+        return Err(ConfigError::Message(
+            "TOPUP_CREDITS_PER_EUR must be positive".into(),
+        ));
+    }
+    if cashout_credits_per_eur <= 0 {
+        return Err(ConfigError::Message(
+            "CASHOUT_CREDITS_PER_EUR must be positive".into(),
+        ));
+    }
+    if cashout_min_credits <= 0 {
+        return Err(ConfigError::Message(
+            "CASHOUT_MIN_CREDITS must be positive".into(),
+        ));
+    }
+    if cashout_min_credits % cashout_credits_per_eur != 0 {
+        return Err(ConfigError::Message(
+            "CASHOUT_MIN_CREDITS must be a multiple of CASHOUT_CREDITS_PER_EUR".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
         dotenv::dotenv().ok();
@@ -345,16 +430,25 @@ impl Config {
             .set_default("freeze_duration_secs", "86400")?
             .set_default("default_credit", "100")?
             .set_default("unfreeze_credit_no_payment", "50")?
-            .set_default("unfreeze_credit_with_payment", "250")?
+            .set_default("unfreeze_credit_with_payment", "312")?
             .set_default("paypal_client_id", "")?
             .set_default("paypal_client_secret", "")?
             .set_default("paypal_mode", "sandbox")?
-            .set_default("paypal_unfreeze_amount_eur", "1.00")?
+            .set_default("paypal_unfreeze_amount_eur", "1.25")?
             .set_default("paypal_topup_amount_eur", "1.00")?
             .set_default("paypal_sandbox_url", "https://api-m.sandbox.paypal.com")?
             .set_default("paypal_live_url", "https://api-m.paypal.com")?
-            .set_default("paypal_donate_url", "https://www.paypal.me/jtombi")?
+            .set_default("payment_provider", "paypal")?
+            .set_default("stripe_secret_key", "")?
+            .set_default("stripe_publishable_key", "")?
+            .set_default("stripe_webhook_secret", "")?
+            .set_default("stripe_connect_client_id", "")?
+            .set_default("stripe_connect_account_country", "FR")?
+            .set_default("stripe_topup_bundles_eur_cents", "500,1000")?
+            .set_default("stripe_unfreeze_amount_eur", "1.25")?
+            .set_default("stripe_version", "2026-11-18.endive")?
             .set_default("topup_credit_amount", "250")?
+            .set_default("topup_credits_per_eur", "250")?
             .set_default("topup_monthly_limit_eur_cents", "10000")?
             .set_default("benchmark_api_token", "")?
             .set_default("cors_allowed_origins", "http://localhost:5173")?
@@ -390,15 +484,26 @@ impl Config {
             .set_default("run_completion_max_retries", "3")?
             .set_default("redis_subscriber_retry_max_delay_secs", "30")?
             .set_default("cashout_enabled", "false")?
-            .set_default("cashout_credits_per_eur", "250")?
-            .set_default("cashout_min_credits", "250")?
+            .set_default("cashout_credits_per_eur", "300")?
+            .set_default("cashout_min_credits", "300")?
             .set_default("cashout_max_eur_cents", "2000")?
             .set_default("cashout_admin_email", "")?
             .set_default("cashout_auto_reject_after_secs", "86400")?
             .add_source(Environment::default())
             .build()?;
 
-        cfg.try_deserialize()
+        let mut settings: Self = cfg.try_deserialize()?;
+        if settings.cashout_admin_email.trim().is_empty() {
+            settings.cashout_admin_email = cashout_admin_email_from_env();
+        }
+
+        validate_credit_rates(
+            settings.topup_credits_per_eur,
+            settings.cashout_credits_per_eur,
+            settings.cashout_min_credits,
+        )?;
+
+        Ok(settings)
     }
 
     pub fn cors_middleware(&self) -> actix_cors::Cors {
@@ -554,23 +659,38 @@ impl Config {
                 .parse()
                 .unwrap_or(50),
             unfreeze_credit_with_payment: env::var("UNFREEZE_CREDIT_WITH_PAYMENT")
-                .unwrap_or_else(|_| "250".to_string())
+                .unwrap_or_else(|_| "312".to_string())
                 .parse()
-                .unwrap_or(250),
+                .unwrap_or(312),
             paypal_client_id: env::var("PAYPAL_CLIENT_ID").unwrap_or_default(),
             paypal_client_secret: env::var("PAYPAL_CLIENT_SECRET").unwrap_or_default(),
             paypal_mode: env::var("PAYPAL_MODE").unwrap_or_else(|_| "sandbox".to_string()),
             paypal_unfreeze_amount_eur: env::var("PAYPAL_UNFREEZE_AMOUNT_EUR")
-                .unwrap_or_else(|_| "1.00".to_string()),
+                .unwrap_or_else(|_| "1.25".to_string()),
             paypal_topup_amount_eur: env::var("PAYPAL_TOPUP_AMOUNT_EUR")
                 .unwrap_or_else(|_| "1.00".to_string()),
             paypal_sandbox_url: env::var("PAYPAL_SANDBOX_URL")
                 .unwrap_or_else(|_| "https://api-m.sandbox.paypal.com".to_string()),
             paypal_live_url: env::var("PAYPAL_LIVE_URL")
                 .unwrap_or_else(|_| "https://api-m.paypal.com".to_string()),
-            paypal_donate_url: env::var("PAYPAL_DONATE_URL")
-                .unwrap_or_else(|_| "https://www.paypal.me/jtombi".to_string()),
+            payment_provider: env::var("PAYMENT_PROVIDER").unwrap_or_else(|_| "paypal".to_string()),
+            stripe_secret_key: env::var("STRIPE_SECRET_KEY").unwrap_or_default(),
+            stripe_publishable_key: env::var("STRIPE_PUBLISHABLE_KEY").unwrap_or_default(),
+            stripe_webhook_secret: env::var("STRIPE_WEBHOOK_SECRET").unwrap_or_default(),
+            stripe_connect_client_id: env::var("STRIPE_CONNECT_CLIENT_ID").unwrap_or_default(),
+            stripe_connect_account_country: env::var("STRIPE_CONNECT_ACCOUNT_COUNTRY")
+                .unwrap_or_else(|_| "FR".to_string()),
+            stripe_topup_bundles_eur_cents: env::var("STRIPE_TOPUP_BUNDLES_EUR_CENTS")
+                .unwrap_or_else(|_| "500,1000".to_string()),
+            stripe_unfreeze_amount_eur: env::var("STRIPE_UNFREEZE_AMOUNT_EUR")
+                .unwrap_or_else(|_| "1.25".to_string()),
+            stripe_version: env::var("STRIPE_VERSION")
+                .unwrap_or_else(|_| "2026-11-18.endive".to_string()),
             topup_credit_amount: env::var("TOPUP_CREDIT_AMOUNT")
+                .unwrap_or_else(|_| "250".to_string())
+                .parse()
+                .unwrap_or(250),
+            topup_credits_per_eur: env::var("TOPUP_CREDITS_PER_EUR")
                 .unwrap_or_else(|_| "250".to_string())
                 .parse()
                 .unwrap_or(250),
@@ -714,22 +834,113 @@ impl Config {
                 .parse()
                 .unwrap_or(false),
             cashout_credits_per_eur: env::var("CASHOUT_CREDITS_PER_EUR")
-                .unwrap_or_else(|_| "250".to_string())
+                .unwrap_or_else(|_| "300".to_string())
                 .parse()
-                .unwrap_or(250),
+                .unwrap_or(300),
             cashout_min_credits: env::var("CASHOUT_MIN_CREDITS")
-                .unwrap_or_else(|_| "250".to_string())
+                .unwrap_or_else(|_| "300".to_string())
                 .parse()
-                .unwrap_or(250),
+                .unwrap_or(300),
             cashout_max_eur_cents: env::var("CASHOUT_MAX_EUR_CENTS")
                 .unwrap_or_else(|_| "2000".to_string())
                 .parse()
                 .unwrap_or(2000),
-            cashout_admin_email: env::var("CASHOUT_ADMIN_EMAIL").unwrap_or_default(),
+            cashout_admin_email: cashout_admin_email_from_env(),
             cashout_auto_reject_after_secs: env::var("CASHOUT_AUTO_REJECT_AFTER_SECS")
                 .unwrap_or_else(|_| "86400".to_string())
                 .parse()
                 .unwrap_or(86400),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn lookup_from(values: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = values
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |key| map.get(key).cloned()
+    }
+
+    #[test]
+    fn prefers_cashout_admin_email() {
+        let resolve = resolve_cashout_admin_email(lookup_from(&[
+            ("CASHOUT_ADMIN_EMAIL", "admin@example.com"),
+            ("CONTACT_TO_EMAIL", "contact@example.com"),
+        ]));
+        assert_eq!(resolve, "admin@example.com");
+    }
+
+    #[test]
+    fn falls_back_to_contact_email() {
+        let resolve = resolve_cashout_admin_email(lookup_from(&[(
+            "CONTACT_TO_EMAIL",
+            "contact@example.com",
+        )]));
+        assert_eq!(resolve, "contact@example.com");
+    }
+
+    #[test]
+    fn falls_back_to_smtp_from_email() {
+        let resolve =
+            resolve_cashout_admin_email(lookup_from(&[("SMTP_FROM_EMAIL", "noreply@example.com")]));
+        assert_eq!(resolve, "noreply@example.com");
+    }
+
+    #[test]
+    fn ignores_empty_values() {
+        let resolve = resolve_cashout_admin_email(lookup_from(&[
+            ("CASHOUT_ADMIN_EMAIL", ""),
+            ("CONTACT_TO_EMAIL", "   "),
+            ("SMTP_FROM_EMAIL", "noreply@example.com"),
+        ]));
+        assert_eq!(resolve, "noreply@example.com");
+    }
+
+    #[test]
+    fn falls_back_to_default_when_nothing_set() {
+        let resolve = resolve_cashout_admin_email(lookup_from(&[]));
+        assert_eq!(resolve, "noreply@example.com");
+    }
+
+    #[test]
+    fn accepts_valid_credit_rates() {
+        assert!(validate_credit_rates(250, 300, 300).is_ok());
+        assert!(validate_credit_rates(260, 292, 292).is_ok());
+    }
+
+    #[test]
+    fn rejects_non_positive_topup_credits_per_eur() {
+        assert!(validate_credit_rates(0, 300, 300).is_err());
+        assert!(validate_credit_rates(-250, 300, 300).is_err());
+    }
+
+    #[test]
+    fn rejects_non_positive_cashout_credits_per_eur() {
+        assert!(validate_credit_rates(250, 0, 300).is_err());
+        assert!(validate_credit_rates(250, -300, 300).is_err());
+    }
+
+    #[test]
+    fn rejects_non_positive_cashout_min_credits() {
+        assert!(validate_credit_rates(250, 300, 0).is_err());
+        assert!(validate_credit_rates(250, 300, -300).is_err());
+    }
+
+    #[test]
+    fn rejects_cashout_min_credits_not_multiple_of_rate() {
+        assert!(validate_credit_rates(250, 300, 250).is_err());
+        assert!(validate_credit_rates(250, 300, 599).is_err());
+    }
+
+    #[test]
+    fn accepts_cashout_min_credits_as_exact_multiple() {
+        assert!(validate_credit_rates(250, 300, 600).is_ok());
+        assert!(validate_credit_rates(250, 300, 300).is_ok());
     }
 }

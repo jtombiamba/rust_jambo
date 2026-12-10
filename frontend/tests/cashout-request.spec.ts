@@ -40,12 +40,11 @@ test.describe('Cashout request from profile', () => {
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          paypal_donate_url: 'https://paypal.com/donate',
           bot_thinking_delay_ms: 800,
           round_pause_delay_ms: 2500,
           cashout_enabled: true,
-          cashout_min_credits: 250,
-          cashout_credits_per_eur: 250,
+          cashout_min_credits: 300,
+          cashout_credits_per_eur: 300,
           cashout_max_eur_cents: 2000,
         }),
       }),
@@ -90,6 +89,19 @@ test.describe('Cashout request from profile', () => {
       }),
     );
 
+    await page.route('**/api/me/leaderboard', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          top_by_wins: [],
+          top_by_streak: [],
+          current_user_wins_rank: null,
+          current_user_streak_rank: null,
+        }),
+      }),
+    );
+
     await page.route(/\/api\/me\/cashout/, (route) => {
       if (route.request().method() === 'POST') {
         return route.fulfill({
@@ -97,7 +109,7 @@ test.describe('Cashout request from profile', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             id: 'cashout-1',
-            credits: 250,
+            credits: 300,
             amount_eur_cents: 100,
             status: 'requested',
           }),
@@ -114,13 +126,10 @@ test.describe('Cashout request from profile', () => {
   test('requests a cashout from the profile', async ({ page }) => {
     await page.goto('/');
 
-    await expect(
-      page.getByRole('button', { name: 'Request Cashout' }),
-    ).toBeVisible();
-    await page.getByRole('button', { name: 'Request Cashout' }).click();
+    await page.getByRole('button', { name: 'Menu' }).click();
+    await page.getByRole('button', { name: 'Withdraw / Cashout' }).click();
 
-    await page.getByLabel('Credits to withdraw').fill('250');
-    await page.getByLabel('PayPal email').fill('payer@example.com');
+    await page.getByLabel('Credits to withdraw').fill('300');
     await page.getByRole('button', { name: 'Submit request' }).click();
 
     await expect(page.getByText('Cashout request submitted')).toBeVisible();
@@ -134,7 +143,7 @@ test.describe('Cashout request from profile', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             id: 'cashout-1',
-            credits: 250,
+            credits: 300,
             amount_eur_cents: 100,
             status: 'requested',
           }),
@@ -147,10 +156,11 @@ test.describe('Cashout request from profile', () => {
           items: [
             {
               id: 'cashout-1',
-              credits: 250,
+              credits: 300,
               amount_eur_cents: 100,
               status: 'requested',
-              paypal_email: 'payer@example.com',
+              payout_method: 'paypal_email',
+              payout_destination: 'payer@example.com',
               created_at: '2026-09-23T10:00:00Z',
               processed_at: null,
             },
@@ -164,7 +174,8 @@ test.describe('Cashout request from profile', () => {
 
     await page.goto('/');
 
-    await page.getByRole('button', { name: 'Cashout History' }).click();
+    await page.getByRole('button', { name: 'Menu' }).click();
+    await page.getByRole('button', { name: 'Transaction History' }).click();
 
     await expect(page.getByText('1.00 EUR')).toBeVisible();
     await expect(page.getByText('requested')).toBeVisible();

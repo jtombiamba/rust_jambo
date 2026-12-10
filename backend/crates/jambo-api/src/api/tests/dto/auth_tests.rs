@@ -47,6 +47,7 @@ fn auth_response_serializes_optional_user() {
             pseudo: "alice".into(),
             email: "a@b.co".into(),
             language: "en".into(),
+            stripe_connect_account_status: "not_created".into(),
         }),
     };
     let json = serde_json::to_value(&with_user).unwrap();
