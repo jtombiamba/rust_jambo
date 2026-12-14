@@ -11,5 +11,5 @@ path = "src/lib.rs"
 [dependencies]
 prometheus = "0.13"
 once_cell = "1"
-sysinfo = "0.31"
+sysinfo = "0.40"
 sea-orm = { version = "2.0.0", features = ["sqlx-postgres"] }
