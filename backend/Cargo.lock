@@ -3116,6 +3116,7 @@ dependencies = [
  "jambo-db",
  "jambo-domain",
  "jambo-mailer",
+ "serde_json",
  "uuid",
 ]
 

@@ -4,7 +4,7 @@ use crate::api::webhooks::stripe_webhook;
 use actix_web::{test, web, App};
 use hmac::{Hmac, Mac};
 use jambo_core::config::Config;
-use jambo_core::payment::{PaymentServiceTrait, TransferDetails};
+use jambo_core::payment::{CheckoutSessionDetails, PaymentServiceTrait, TransferDetails};
 use jambo_db::models::{
     CashoutRequest, CashoutStatus, ConnectAccountStatus, PayoutMethod, PlayerProfile, PlayerType,
     User,
@@ -198,7 +198,87 @@ async fn stripe_webhook_completes_topup_checkout() {
         "type": "checkout.session.completed",
         "data": { "object": {
             "id": "cs_test_1",
+            "payment_status": "paid",
             "client_reference_id": user_id.to_string(),
+            "metadata": { "kind": "topup", "amount_eur_cents": "500", "credits": "1250" }
+        } }
+    })
+    .to_string();
+
+    let req = test::TestRequest::post()
+        .uri("/webhooks/stripe")
+        .insert_header((
+            "Stripe-Signature",
+            signature_header(WEBHOOK_SECRET, &payload),
+        ))
+        .set_payload(payload)
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 200);
+}
+
+#[actix_web::test]
+async fn stripe_webhook_completes_topup_checkout_thin_event() {
+    let user_id = Uuid::now_v7();
+    let db = MockDatabase::new(DatabaseBackend::Postgres)
+        .append_exec_results(vec![
+            MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 1,
+            },
+            MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 1,
+            },
+        ])
+        .append_query_results(vec![
+            vec![make_profile(user_id, 100)],
+            vec![make_profile(user_id, 1350)],
+        ])
+        .into_connection();
+
+    let payment = MockPaymentService::configured();
+    payment.set_retrieve_checkout_session_result(Ok(CheckoutSessionDetails {
+        id: "cs_test_thin".to_string(),
+        client_reference_id: Some(user_id.to_string()),
+        payment_status: Some("paid".to_string()),
+        metadata: serde_json::json!({
+            "kind": "topup",
+            "amount_eur_cents": "500",
+            "credits": "1250"
+        }),
+    }));
+    let app = make_app_with_payment(config_with_secret(), db, Arc::new(payment)).await;
+
+    let payload = serde_json::json!({
+        "type": "v1.checkout.session.completed",
+        "related_object": { "id": "cs_test_thin", "type": "checkout.session" }
+    })
+    .to_string();
+
+    let req = test::TestRequest::post()
+        .uri("/webhooks/stripe")
+        .insert_header((
+            "Stripe-Signature",
+            signature_header(WEBHOOK_SECRET, &payload),
+        ))
+        .set_payload(payload)
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 200);
+}
+
+#[actix_web::test]
+async fn stripe_webhook_checkout_not_paid_is_skipped() {
+    let db = MockDatabase::new(DatabaseBackend::Postgres).into_connection();
+    let app = make_app(config_with_secret(), db).await;
+
+    let payload = serde_json::json!({
+        "type": "checkout.session.completed",
+        "data": { "object": {
+            "id": "cs_test_1",
+            "payment_status": "unpaid",
+            "client_reference_id": Uuid::now_v7().to_string(),
             "metadata": { "kind": "topup", "amount_eur_cents": "500", "credits": "1250" }
         } }
     })
@@ -224,6 +304,7 @@ async fn stripe_webhook_missing_client_reference_returns_200() {
         "type": "checkout.session.completed",
         "data": { "object": {
             "id": "cs_test_1",
+            "payment_status": "paid",
             "metadata": { "kind": "topup", "amount_eur_cents": "500", "credits": "1250" }
         } }
     })

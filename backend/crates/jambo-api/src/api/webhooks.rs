@@ -1,10 +1,10 @@
+mod checkout;
+
 use std::sync::Arc;
 
 use actix_web::{web, HttpRequest, HttpResponse};
 use uuid::Uuid;
 
-use crate::api::topup::finalize_topup;
-use crate::api::unfreeze::finalize_unfreeze;
 use jambo_core::config::Config;
 use jambo_core::error::AppError;
 use jambo_core::i18n::Lang;
@@ -15,13 +15,9 @@ use jambo_db::repositories::{CashoutRepository, UserRepository};
 use jambo_domain::messaging::RedisClient;
 use jambo_mailer::{EmailJob, EmailQueue};
 
-/// Stripe Checkout metadata keys used to resolve a completed session without a
-/// Redis or database lookup.
-pub(crate) const META_KIND: &str = "kind";
-pub(crate) const META_AMOUNT_CENTS: &str = "amount_eur_cents";
-pub(crate) const META_CREDITS: &str = "credits";
-pub(crate) const META_VALUE_TOPUP: &str = "topup";
-pub(crate) const META_VALUE_UNFREEZE: &str = "unfreeze";
+pub(crate) use checkout::{
+    META_AMOUNT_CENTS, META_CREDITS, META_KIND, META_VALUE_TOPUP, META_VALUE_UNFREEZE,
+};
 
 const STRIPE_EVENT_CHECKOUT_COMPLETED: &str = "checkout.session.completed";
 const STRIPE_EVENT_CHECKOUT_COMPLETED_V1: &str = "v1.checkout.session.completed";
@@ -36,7 +32,7 @@ const STRIPE_EVENT_TRANSFER_CREATED_V1: &str = "v1.transfer.created";
 const STRIPE_EVENT_TRANSFER_REVERSED: &str = "transfer.reversed";
 const STRIPE_EVENT_TRANSFER_REVERSED_V1: &str = "v1.transfer.reversed";
 
-enum WebhookError {
+pub(crate) enum WebhookError {
     /// The event is malformed in a way that will never change on retry; ack it
     /// so Stripe stops retrying.
     Permanent(String),
@@ -44,7 +40,7 @@ enum WebhookError {
     Transient(String),
 }
 
-fn classify_app_error(e: AppError) -> WebhookError {
+pub(crate) fn classify_app_error(e: AppError) -> WebhookError {
     match e {
         AppError::Database(_)
         | AppError::Internal(_)
@@ -106,7 +102,14 @@ pub async fn stripe_webhook(
 
     match event_type {
         STRIPE_EVENT_CHECKOUT_COMPLETED | STRIPE_EVENT_CHECKOUT_COMPLETED_V1 => {
-            match handle_checkout_completed(&event, &db, redis.get_ref().clone()).await {
+            match checkout::handle_checkout_completed(
+                &event,
+                &db,
+                redis.get_ref().clone(),
+                payment_service.get_ref().as_ref(),
+            )
+            .await
+            {
                 Ok(()) => {}
                 Err(WebhookError::Permanent(msg)) => {
                     tracing::warn!(error = %msg, "stripe checkout event permanently unprocessable; acknowledging");
@@ -158,72 +161,6 @@ pub async fn stripe_webhook(
     }
 
     HttpResponse::Ok().body("{}")
-}
-
-async fn handle_checkout_completed(
-    event: &serde_json::Value,
-    db: &web::Data<sea_orm::DatabaseConnection>,
-    mut redis: Option<RedisClient>,
-) -> Result<(), WebhookError> {
-    let session = event
-        .get("data")
-        .and_then(|d| d.get("object"))
-        .ok_or_else(|| WebhookError::Permanent("missing data.object".to_string()))?;
-
-    let order_id = session
-        .get("id")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| WebhookError::Permanent("missing session id".to_string()))?;
-
-    let user_id_str = session
-        .get("client_reference_id")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| WebhookError::Permanent("missing client_reference_id".to_string()))?;
-    let user_id = Uuid::parse_str(user_id_str)
-        .map_err(|e| WebhookError::Permanent(format!("invalid client_reference_id: {e}")))?;
-
-    let metadata = session.get("metadata").cloned().unwrap_or_default();
-    let kind = metadata
-        .get(META_KIND)
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    let amount_eur_cents = metadata
-        .get(META_AMOUNT_CENTS)
-        .and_then(|v| v.as_str())
-        .and_then(|v| v.parse::<i32>().ok())
-        .ok_or_else(|| WebhookError::Permanent("missing metadata amount_eur_cents".to_string()))?;
-    let credits = metadata
-        .get(META_CREDITS)
-        .and_then(|v| v.as_str())
-        .and_then(|v| v.parse::<i32>().ok())
-        .ok_or_else(|| WebhookError::Permanent("missing metadata credits".to_string()))?;
-
-    match kind {
-        META_VALUE_TOPUP => {
-            let redis_key = format!("topup_capture:{user_id}:{order_id}");
-            finalize_topup(
-                db,
-                redis.as_mut(),
-                &redis_key,
-                user_id,
-                order_id,
-                credits,
-                amount_eur_cents,
-            )
-            .await
-            .map_err(classify_app_error)?;
-        }
-        META_VALUE_UNFREEZE => {
-            finalize_unfreeze(user_id, db, credits, amount_eur_cents)
-                .await
-                .map_err(classify_app_error)?;
-        }
-        other => {
-            tracing::warn!(session = %order_id, kind = %other, "unknown checkout metadata kind");
-        }
-    }
-
-    Ok(())
 }
 
 /// Extract the Connect account id from a Stripe event, supporting both the

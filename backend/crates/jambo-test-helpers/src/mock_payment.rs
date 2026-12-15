@@ -2,8 +2,8 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use jambo_core::payment::{
-    AccountDetails, CaptureResult, CheckoutContext, CheckoutCreated, ConnectAccountParams,
-    PaymentProviderKind, PaymentServiceTrait, TransferDetails,
+    AccountDetails, CaptureResult, CheckoutContext, CheckoutCreated, CheckoutSessionDetails,
+    ConnectAccountParams, PaymentProviderKind, PaymentServiceTrait, TransferDetails,
 };
 
 /// Configurable `PaymentServiceTrait` mock used across API handler tests.
@@ -23,6 +23,7 @@ pub struct MockPaymentService {
     create_transfer_result: Mutex<Option<Result<String, String>>>,
     retrieve_account_result: Mutex<Option<Result<AccountDetails, String>>>,
     retrieve_transfer_result: Mutex<Option<Result<TransferDetails, String>>>,
+    retrieve_checkout_session_result: Mutex<Option<Result<CheckoutSessionDetails, String>>>,
 }
 
 impl MockPaymentService {
@@ -39,6 +40,7 @@ impl MockPaymentService {
             create_transfer_result: Mutex::new(None),
             retrieve_account_result: Mutex::new(None),
             retrieve_transfer_result: Mutex::new(None),
+            retrieve_checkout_session_result: Mutex::new(None),
         }
     }
 
@@ -87,6 +89,10 @@ impl MockPaymentService {
 
     pub fn set_retrieve_transfer_result(&self, r: Result<TransferDetails, String>) {
         *self.retrieve_transfer_result.lock().unwrap() = Some(r);
+    }
+
+    pub fn set_retrieve_checkout_session_result(&self, r: Result<CheckoutSessionDetails, String>) {
+        *self.retrieve_checkout_session_result.lock().unwrap() = Some(r);
     }
 }
 
@@ -202,6 +208,22 @@ impl PaymentServiceTrait for MockPaymentService {
             .unwrap_or(Ok(TransferDetails {
                 id: "tr_mock".into(),
                 item_id: None,
+            }))
+    }
+
+    async fn retrieve_checkout_session(
+        &self,
+        _session_id: &str,
+    ) -> Result<CheckoutSessionDetails, String> {
+        self.retrieve_checkout_session_result
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or(Ok(CheckoutSessionDetails {
+                id: "cs_mock".into(),
+                client_reference_id: None,
+                payment_status: Some("paid".into()),
+                metadata: serde_json::json!({}),
             }))
     }
 }

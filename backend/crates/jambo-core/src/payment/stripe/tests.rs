@@ -199,3 +199,36 @@ fn test_parse_transfer_details_empty_defaults() {
     assert_eq!(details.id, "");
     assert_eq!(details.item_id, None);
 }
+
+#[test]
+fn test_parse_checkout_session_details_reads_fields() {
+    let session = serde_json::json!({
+        "id": "cs_1",
+        "client_reference_id": "user-123",
+        "payment_status": "paid",
+        "metadata": { "kind": "topup", "amount_eur_cents": "500", "credits": "1250" }
+    });
+    let details = parse_checkout_session_details(&session);
+    assert_eq!(details.id, "cs_1");
+    assert_eq!(details.client_reference_id, Some("user-123".to_string()));
+    assert_eq!(details.payment_status, Some("paid".to_string()));
+    assert_eq!(details.metadata["kind"], "topup");
+    assert_eq!(details.metadata["credits"], "1250");
+}
+
+#[test]
+fn test_parse_checkout_session_details_missing_fields_default() {
+    let details = parse_checkout_session_details(&serde_json::json!({ "id": "cs_1" }));
+    assert_eq!(details.id, "cs_1");
+    assert_eq!(details.client_reference_id, None);
+    assert_eq!(details.payment_status, None);
+    assert_eq!(details.metadata, serde_json::json!({}));
+}
+
+#[test]
+fn test_parse_checkout_session_details_empty_defaults() {
+    let details = parse_checkout_session_details(&serde_json::json!({}));
+    assert_eq!(details.id, "");
+    assert_eq!(details.client_reference_id, None);
+    assert_eq!(details.payment_status, None);
+}
