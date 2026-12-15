@@ -39,7 +39,7 @@ hex = "0.4"
 config = "0.15"
 prometheus = "0.13"
 num_cpus = "1.16"
-sysinfo = "0.31"
+sysinfo = "0.40"
 http = "1"
 utoipa = { version = "6", features = ["actix_extras", "uuid", "chrono", "macros"] }
 
