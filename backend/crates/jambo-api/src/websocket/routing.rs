@@ -12,10 +12,20 @@ pub(crate) fn shard_for_id(id: Uuid, shard_count: usize) -> usize {
 }
 
 /// A typed route parsed from a Redis channel name.
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum Channel {
     Game(Uuid),
     Room(Uuid),
     User(Uuid),
+}
+
+impl Channel {
+    /// The entity id this channel targets, used to assign the message to a shard.
+    pub(crate) fn id(self) -> Uuid {
+        match self {
+            Channel::Game(id) | Channel::Room(id) | Channel::User(id) => id,
+        }
+    }
 }
 
 /// Parse a channel name of the form "{prefix}:{uuid}" into a typed route.

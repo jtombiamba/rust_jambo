@@ -85,6 +85,17 @@ pub static WS_SLOW_CONSUMER_DISCONNECTS_TOTAL: Lazy<Counter> = Lazy::new(|| {
     .unwrap()
 });
 
+/// Number of Redis events dropped because a shard's fan-out queue was full.
+/// Dropped events are self-healed by the periodic snapshot resync and the
+/// authoritative snapshot sent on join/reconnect.
+pub static WS_REDIS_FANOUT_DROPPED_TOTAL: Lazy<Counter> = Lazy::new(|| {
+    register_counter!(
+        "ws_redis_fanout_dropped_total",
+        "Total number of Redis events dropped due to a full fan-out queue"
+    )
+    .unwrap()
+});
+
 /// Observed depth of a per-connection send queue at receive time. Recorded in
 /// the forwarding task before each `recv()`. Only meaningful once bounded
 /// channels are in place (unbounded queues are almost always near zero).
