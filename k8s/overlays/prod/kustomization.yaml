@@ -205,7 +205,7 @@ patches:
                   - name: GF_SMTP_FROM_ADDRESS
                     value: "noreply.tombislab@gmail.com"
                   - name: GF_SMTP_STARTTLS_POLICY
-                    value: "OpportunisticStartTLS"
+                    value: "MandatoryStartTLS"
                   - name: EMAIL_ONCALL
                     value: "oncall@tombislab.com"
                   - name: EMAIL_TEAM

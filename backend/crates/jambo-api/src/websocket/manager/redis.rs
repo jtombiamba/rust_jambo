@@ -1,17 +1,41 @@
 use futures_util::StreamExt;
 use std::sync::Arc;
+use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
 use uuid::Uuid;
 
 use super::WebSocketManager;
 use crate::websocket::connection::{MessageKind, WsMessage};
 use crate::websocket::routing::{parse_channel, shard_for_id, Channel};
+use jambo_core::observability::metrics;
 use jambo_domain::game::service::compute_display_position;
 use jambo_domain::messaging::events::{GameEvent, GameStartedPlayer, RoomEvent, UserEvent};
+use jambo_domain::messaging::RedisClient;
+
+/// Capacity of the per-shard fan-out queue between the single Redis subscriber
+/// and the shard workers. Bounded so a stalled shard cannot grow memory without
+/// bound; overflow is dropped and counted (snapshots self-heal the gap).
+const FANOUT_QUEUE_CAPACITY: usize = 1024;
+
+/// Channel patterns the single subscriber listens to. Each published event is
+/// delivered once to this subscriber and then fanned out to exactly one shard.
+const SUBSCRIBE_PATTERNS: [&str; 3] = ["game:*", "room:*", "user:*"];
+
+/// Upper bound on the exponential reconnect backoff between subscribe attempts.
+const SUBSCRIBE_RETRY_CAP_SECS: u64 = 30;
+
+/// A raw Redis message routed to a single shard worker for deserialization and
+/// delivery. The payload is moved (not cloned) so each event is allocated once.
+struct FanoutMessage {
+    channel: Channel,
+    payload: String,
+}
 
 impl WebSocketManager {
-    /// Start a background task that subscribes to Redis channels and forwards messages.
-    /// Uses N sharded subscriber tasks (N = min(num_cpus, 8)) to distribute load.
-    /// This should be called once when the server starts.
+    /// Start the Redis subscription pipeline: a single `psubscribe` task that
+    /// receives every published event, plus `shard_count` worker tasks that
+    /// deserialize and deliver the events in parallel. This should be called
+    /// once when the server starts.
     pub async fn start_redis_subscriber(&self) -> anyhow::Result<()> {
         tracing::info!("Starting Redis subscriber");
         let redis_client = match self.redis_client().await {
@@ -22,184 +46,77 @@ impl WebSocketManager {
             }
         };
 
-        let shard_count = num_cpus::get().clamp(1, 8);
-        tracing::info!("[WS-INFO] Redis subscriber shard_count={}", shard_count);
+        let shard_count = self.shard_count;
         tracing::info!(
-            "Starting {} sharded Redis subscribers (pattern: game:*, room:*, user:*)",
-            shard_count
+            "[WS-INFO] Redis subscriber shard_count={} (patterns: {})",
+            shard_count,
+            SUBSCRIBE_PATTERNS.join(", ")
         );
 
-        for shard in 0..shard_count {
-            let mut redis = redis_client.clone();
-            let manager = self.clone();
+        let workers = self.spawn_fanout_workers(shard_count);
+        self.spawn_subscriber(redis_client, workers, shard_count);
 
-            tokio::spawn(async move {
-                let mut attempt: u64 = 0;
-
-                loop {
-                    let mut pubsub = match redis.psubscribe(&["game:*", "room:*", "user:*"]).await {
-                        Ok(ps) => {
-                            attempt = 0;
-                            jambo_core::observability::metrics::REDIS_SUBSCRIBER_SHARDS_ACTIVE
-                                .inc();
-                            tracing::info!("Redis subscriber shard {} connected", shard);
-                            ps
-                        }
-                        Err(e) => {
-                            attempt += 1;
-                            let delay = (1u64 << attempt.min(5)).min(30);
-                            tracing::error!(
-                                "Shard {} subscribe attempt {} failed: {}, retrying in {}s",
-                                shard,
-                                attempt,
-                                e,
-                                delay
-                            );
-                            tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
-                            continue;
-                        }
-                    };
-
-                    let mut stream = pubsub.on_message();
-                    while let Some(msg) = stream.next().await {
-                        let channel: String = msg.get_channel().unwrap_or_default();
-                        let payload: String = msg.get_payload().unwrap_or_default();
-                        tracing::debug!("Redis message on channel {} (shard {})", channel, shard);
-
-                        match parse_channel(&channel) {
-                            Some(Channel::Game(game_id)) => {
-                                let target = shard_for_id(game_id, shard_count);
-                                tracing::debug!(
-                                    "[WS-INFO] game {} -> target shard {} (this shard {}, shard_count {})",
-                                    game_id,
-                                    target,
-                                    shard,
-                                    shard_count
-                                );
-                                if target != shard {
-                                    tracing::debug!(
-                                        "[WS-INFO] DROPPING game event for {} on shard {} (target {})",
-                                        game_id,
-                                        shard,
-                                        target
-                                    );
-                                    continue;
-                                }
-                                match serde_json::from_str::<GameEvent>(&payload) {
-                                    Ok(event) => {
-                                        manager.route_event(game_id, event).await;
-                                    }
-                                    Err(e) => {
-                                        tracing::error!(
-                                            "Failed to parse game event for game {}: {}",
-                                            game_id,
-                                            e
-                                        );
-                                        manager
-                                            .send_error(
-                                                game_id,
-                                                "Failed to process game event",
-                                                "ws:parse_error",
-                                            )
-                                            .await;
-                                    }
-                                }
-                            }
-                            Some(Channel::Room(room_id)) => {
-                                let target = shard_for_id(room_id, shard_count);
-                                tracing::debug!(
-                                    "[WS-INFO] room {} -> target shard {} (this shard {}, shard_count {})",
-                                    room_id,
-                                    target,
-                                    shard,
-                                    shard_count
-                                );
-                                if target != shard {
-                                    tracing::debug!(
-                                        "[WS-INFO] DROPPING room event for {} on shard {} (target {})",
-                                        room_id,
-                                        shard,
-                                        target
-                                    );
-                                    continue;
-                                }
-                                match serde_json::from_str::<RoomEvent>(&payload) {
-                                    Ok(event) => {
-                                        manager.route_room_event(room_id, event).await;
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            "Failed to parse room event for room {}: {}",
-                                            room_id,
-                                            e
-                                        );
-                                        manager
-                                            .broadcast_to_room(
-                                                room_id,
-                                                &payload,
-                                                MessageKind::Control,
-                                            )
-                                            .await;
-                                    }
-                                }
-                            }
-                            Some(Channel::User(user_id)) => {
-                                let target = shard_for_id(user_id, shard_count);
-                                tracing::debug!(
-                                    "[WS-INFO] user {} -> target shard {} (this shard {}, shard_count {})",
-                                    user_id,
-                                    target,
-                                    shard,
-                                    shard_count
-                                );
-                                if target != shard {
-                                    tracing::debug!(
-                                        "[WS-INFO] DROPPING user event for {} on shard {} (target {})",
-                                        user_id,
-                                        shard,
-                                        target
-                                    );
-                                    continue;
-                                }
-                                match serde_json::from_str::<UserEvent>(&payload) {
-                                    Ok(event) => {
-                                        manager.route_user_event(user_id, event).await;
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            "Failed to parse user event for user {}: {}",
-                                            user_id,
-                                            e
-                                        );
-                                        manager
-                                            .broadcast_to_user(
-                                                user_id,
-                                                &payload,
-                                                MessageKind::Control,
-                                            )
-                                            .await;
-                                    }
-                                }
-                            }
-                            _ => {
-                                tracing::warn!(
-                                    "Received message on unexpected channel: {}",
-                                    channel
-                                );
-                            }
-                        }
-                    }
-
-                    jambo_core::observability::metrics::REDIS_SUBSCRIBER_SHARDS_ACTIVE.dec();
-                    tracing::warn!(
-                        "Redis subscriber shard {} disconnected, reconnecting...",
-                        shard
-                    );
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                }
-            });
-        }
         Ok(())
+    }
+
+    /// Spawn one worker task per shard, each draining its own fan-out queue and
+    /// delivering deserialized events to the matching connection map.
+    fn spawn_fanout_workers(&self, shard_count: usize) -> Vec<mpsc::Sender<FanoutMessage>> {
+        (0..shard_count)
+            .map(|_| {
+                let (sender, receiver) = mpsc::channel(FANOUT_QUEUE_CAPACITY);
+                let manager = self.clone();
+                tokio::spawn(fanout_worker_loop(manager, receiver));
+                sender
+            })
+            .collect()
+    }
+
+    /// Spawn the single subscriber task that receives every published event and
+    /// fans each one out to the shard worker that owns its entity id.
+    fn spawn_subscriber(
+        &self,
+        mut redis: RedisClient,
+        workers: Vec<mpsc::Sender<FanoutMessage>>,
+        shard_count: usize,
+    ) {
+        tokio::spawn(async move {
+            let mut attempt: u64 = 0;
+
+            loop {
+                let mut pubsub = match redis.psubscribe(&SUBSCRIBE_PATTERNS).await {
+                    Ok(ps) => {
+                        attempt = 0;
+                        metrics::REDIS_SUBSCRIBER_SHARDS_ACTIVE.set(shard_count as f64);
+                        tracing::info!("Redis subscriber connected ({} shards)", shard_count);
+                        ps
+                    }
+                    Err(e) => {
+                        attempt += 1;
+                        let delay = backoff_secs(attempt);
+                        tracing::error!(
+                            "Redis subscribe attempt {} failed: {}, retrying in {}s",
+                            attempt,
+                            e,
+                            delay
+                        );
+                        tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                        continue;
+                    }
+                };
+
+                let mut stream = pubsub.on_message();
+                while let Some(msg) = stream.next().await {
+                    let channel: String = msg.get_channel().unwrap_or_default();
+                    let payload: String = msg.get_payload().unwrap_or_default();
+                    dispatch_to_worker(&workers, shard_count, channel, payload);
+                }
+
+                metrics::REDIS_SUBSCRIBER_SHARDS_ACTIVE.set(0.0);
+                tracing::warn!("Redis subscriber disconnected, reconnecting...");
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        });
     }
 
     /// Route a parsed game event to the appropriate delivery method.
@@ -355,5 +272,98 @@ impl WebSocketManager {
     pub(super) async fn route_user_event(&self, user_id: Uuid, event: UserEvent) {
         self.broadcast_to_user(user_id, &event.to_json(), MessageKind::Control)
             .await;
+    }
+}
+
+/// Capped exponential backoff (1s, 2s, 4s, ... up to 30s) for a failed
+/// subscribe attempt.
+fn backoff_secs(attempt: u64) -> u64 {
+    (1u64 << attempt.min(5)).min(SUBSCRIBE_RETRY_CAP_SECS)
+}
+
+/// Parse the channel name, hash the entity id to its owning shard, and hand the
+/// raw payload to that shard's worker. Unparseable channels and full worker
+/// queues are logged and dropped.
+fn dispatch_to_worker(
+    workers: &[mpsc::Sender<FanoutMessage>],
+    shard_count: usize,
+    channel: String,
+    payload: String,
+) {
+    let Some(channel) = parse_channel(&channel) else {
+        tracing::warn!("Received message on unexpected channel: {}", channel);
+        return;
+    };
+
+    let target = shard_for_id(channel.id(), shard_count);
+    match workers[target].try_send(FanoutMessage { channel, payload }) {
+        Ok(()) => {}
+        Err(TrySendError::Full(_)) => {
+            metrics::WS_REDIS_FANOUT_DROPPED_TOTAL.inc();
+        }
+        Err(TrySendError::Closed(_)) => {
+            tracing::error!("Fan-out worker {} is closed; dropping event", target);
+        }
+    }
+}
+
+/// Drain a shard's fan-out queue, deserializing and delivering each message.
+async fn fanout_worker_loop(
+    manager: WebSocketManager,
+    mut receiver: mpsc::Receiver<FanoutMessage>,
+) {
+    while let Some(message) = receiver.recv().await {
+        deliver_message(&manager, message).await;
+    }
+}
+
+/// Deserialize and deliver a message on its owning shard.
+async fn deliver_message(manager: &WebSocketManager, message: FanoutMessage) {
+    match message.channel {
+        Channel::Game(game_id) => deliver_game_message(manager, game_id, &message.payload).await,
+        Channel::Room(room_id) => deliver_room_message(manager, room_id, &message.payload).await,
+        Channel::User(user_id) => deliver_user_message(manager, user_id, &message.payload).await,
+    }
+}
+
+/// Deserialize a game event and route it; on a parse failure, surface an error
+/// to the game's connections instead of silently dropping the message.
+async fn deliver_game_message(manager: &WebSocketManager, game_id: Uuid, payload: &str) {
+    match serde_json::from_str::<GameEvent>(payload) {
+        Ok(event) => manager.route_event(game_id, event).await,
+        Err(e) => {
+            tracing::error!("Failed to parse game event for game {}: {}", game_id, e);
+            manager
+                .send_error(game_id, "Failed to process game event", "ws:parse_error")
+                .await;
+        }
+    }
+}
+
+/// Deserialize a room event and broadcast it; on a parse failure, relay the raw
+/// payload so room members still receive it.
+async fn deliver_room_message(manager: &WebSocketManager, room_id: Uuid, payload: &str) {
+    match serde_json::from_str::<RoomEvent>(payload) {
+        Ok(event) => manager.route_room_event(room_id, event).await,
+        Err(e) => {
+            tracing::warn!("Failed to parse room event for room {}: {}", room_id, e);
+            manager
+                .broadcast_to_room(room_id, payload, MessageKind::Control)
+                .await;
+        }
+    }
+}
+
+/// Deserialize a user event and broadcast it; on a parse failure, relay the raw
+/// payload so the user still receives it.
+async fn deliver_user_message(manager: &WebSocketManager, user_id: Uuid, payload: &str) {
+    match serde_json::from_str::<UserEvent>(payload) {
+        Ok(event) => manager.route_user_event(user_id, event).await,
+        Err(e) => {
+            tracing::warn!("Failed to parse user event for user {}: {}", user_id, e);
+            manager
+                .broadcast_to_user(user_id, payload, MessageKind::Control)
+                .await;
+        }
     }
 }

@@ -358,7 +358,7 @@ The backend is a Cargo **workspace** (`backend/Cargo.toml`) split into 15 crates
 |--------|------|
 | `api/` | Actix handlers (`auth`, `dashboard`, `game`, `quickie`, `room`, `topup`, `unfreeze`, `cashout`, `leaderboard`, `contact`, `benchmark`, `fallback`, `system`, `anonymous`, `config`) + `middleware/` (rate limiter, idempotency, ip-forward) + `services/` (`AuthService`, `DashboardService`, `CashoutService`, game-state builder) |
 | `auth/` | `AuthConfig`, JWT validation, `AuthMiddleware`, cookie + bearer extractors |
-| `websocket/` | WS endpoints (`/ws/{game_id}`, `/ws/room/{id}`, `/ws/me`), `manager/` (connection maps, sharded Redis subscriber, cleanup, spectators), message enums |
+| `websocket/` | WS endpoints (`/ws/{game_id}`, `/ws/room/{id}`, `/ws/me`), `manager/` (connection maps, single Redis subscriber + sharded workers, cleanup, spectators), message enums |
 | `worker/` | RabbitMQ consumer loop + metrics server (AI worker runtime) |
 
 ### 3.2 `jambo-domain` — Core domain logic
@@ -897,19 +897,21 @@ graph TD
     dbhandle["db: Option<DatabaseConnection>"]
   end
 
-  subgraph subscribers["Redis psubscribe shards (N = num_cpus.clamp(1,8))"]
-    s0["Shard 0"]
-    s1["Shard 1"]
-    sn["Shard N-1"]
+  subgraph subscribers["Redis pipeline (single psubscribe + N = ws_shard_count workers)"]
+    sub["subscriber task (psubscribe game:* / room:* / user:*)"]
+    w0["worker 0"]
+    w1["worker 1"]
+    wn["worker N-1"]
   end
 
-  redis[(Redis)] -->|"game:* / room:* / user:*"| s0
-  redis -->|"game:* / room:* / user:*"| s1
-  redis -->|"game:* / room:* / user:*"| sn
+  redis[(Redis)] -->|"game:* / room:* / user:*"| sub
+  sub -->|"bounded fan-out queue (shard_for_id)"| w0
+  sub --> w1
+  sub --> wn
 
-  s0 -->|"route_event / route_room_event / route_user_event"| mgr
-  s1 --> mgr
-  sn --> mgr
+  w0 -->|"route_event / route_room_event / route_user_event"| mgr
+  w1 --> mgr
+  wn --> mgr
 
   mgr -->|"broadcast/send (try_send)"| clients[(WebSocket clients)]
   mgr -->|"snapshot queries"| dbhandle
@@ -917,7 +919,8 @@ graph TD
 
 `WebSocketManager` keeps three in-memory connection maps keyed by entity id, an
 optional `RedisClient` (pub/sub), and an optional DB handle (snapshots). It is
-constructed in `bootstrap.rs` as `WebSocketManager::new(redis_client, Some(db))`.
+constructed in `bootstrap.rs` as
+`WebSocketManager::new(redis_client, Some(db), ws_shard_count)`.
 
 ### 6.2 Connection Lifecycle
 
@@ -1050,20 +1053,22 @@ backoff and, on exhaustion, buffers the event in a bounded queue
 ```mermaid
 graph LR
   pub["publish to game:{id}"] --> redis[(Redis)]
-  redis -->|"psubscribe game:*"| shard0["Shard 0"]
-  redis -->|"psubscribe game:*"| shard1["Shard 1"]
-  shard0 -->|"shard_for_id(id) == 0 ? deliver : DROP"| m0["route_event"]
-  shard1 -->|"shard_for_id(id) == 1 ? deliver : DROP"| m1["route_event"]
+  redis -->|"psubscribe game:* / room:* / user:*"| sub["single subscriber task"]
+  sub -->|"shard_for_id(id) == 0"| w0["worker 0 -> route_event"]
+  sub -->|"shard_for_id(id) == 1"| w1["worker 1 -> route_event"]
 ```
 
 - `shard_for_id(id, N)` hashes the UUID bytes (`hash = hash*31 + byte`, `% N`) -
   deterministic and stable across processes (`websocket/routing.rs`).
-- `N = num_cpus::get().clamp(1, 8)`.
-- **Every** shard `psubscribe`s all three patterns (`game:*`, `room:*`,
-  `user:*`), then drops any event whose `shard_for_id(id) != shard` so each
-  entity id is handled by exactly one shard.
-- On subscribe failure/disconnect, a shard retries with capped exponential
-  backoff (`1s..30s`).
+- `N = ws_shard_count` (`WS_SHARD_COUNT` env, `0` = auto = `num_cpus.clamp(1, 8)`).
+- A **single** subscriber `psubscribe`s all three patterns (`game:*`, `room:*`,
+  `user:*`), then fans each event out over a bounded per-shard queue to the one
+  worker that owns its entity id. Workers deserialize and deliver in parallel
+  without duplicating the Redis fan-out N times.
+- A full fan-out queue drops the event and increments
+  `ws_redis_fanout_dropped_total` (snapshots self-heal the gap).
+- On subscribe failure/disconnect, the subscriber retries with capped
+  exponential backoff (`1s..30s`).
 
 ### 6.8 Backpressure
 
@@ -1616,11 +1621,17 @@ ratelimit:{path}:{user_id}  → counter
 
 ### 12.1 WebSocket Subscriber Sharding
 
-**Problem**: A single `psubscribe` task handling all `game:*` events would be a bottleneck under load (serial JSON deserialization + routing).
+**Problem**: A single task doing serial JSON deserialization + routing for every
+`game:*` event would be a bottleneck under load.
 
-**Solution**: N = `num_cpus::get().clamp(1, 8)` parallel subscriber tasks, each subscribing to `game:*`, `room:*` and `user:*`. A deterministic hash (`hash(id_bytes) % N`, `websocket/routing.rs`) assigns each game/room/user id to exactly one shard.
+**Solution**: One `psubscribe` task receives every event (one Redis fan-out, not
+N), then hands each event over a bounded per-shard queue to `N = ws_shard_count`
+worker tasks. A deterministic hash (`hash(id_bytes) % N`, `websocket/routing.rs`)
+assigns each game/room/user id to exactly one worker, so deserialization and
+delivery are parallelized without multiplying the Redis-side fan-out.
 
-**Benefit**: ~N× throughput increase for event distribution.
+**Benefit**: ~N× throughput increase for event distribution with a single Redis
+subscription.
 
 **Limitation**: True cross‑instance WebSocket delivery requires Redis Cluster or an external message bus; currently the system runs as a single backend instance.
 
@@ -2250,7 +2261,7 @@ erDiagram
 | AI worker throughput | 50 concurrent bot moves |
 | Games per minute | ~100 (quick games) |
 | DB pool size | 100 (AI worker), 100 (HTTP server & scheduler) |
-| Redis subscriber shards | 4–8 (depending on CPU count) |
+| Redis subscriber fan-out shards | `ws_shard_count` (auto = 1–8 by CPU count) |
 
 ---
 

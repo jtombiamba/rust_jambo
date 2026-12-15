@@ -414,7 +414,7 @@ jambo/
 | **Async Task Queue** | `game/bot_scheduler.rs` | RabbitMQ dispatch with sync fallback chain |
 | **Circuit Breaker** | `messaging/mod.rs` | 5-failure threshold, 30s cooldown, half-open probe |
 | **Idempotency** | `game/orchestrator/` | Redis SET NX EX, 3-state (pending/ok/expired) |
-| **Sharded Subscriber** | `websocket/manager_redis.rs` | N = min(cpus,8) Redis psubscribe shards |
+| **Sharded Subscriber** | `websocket/manager/redis.rs` | single psubscribe + N = ws_shard_count fan-out workers |
 | **Repository** | `database/traits.rs` | Abstractions for testability |
 | **Correlation ID** | `observability/middleware.rs` | End-to-end tracing across HTTP/Redis/RabbitMQ/WS |
 | **Payment Metrics** | `observability/metrics.rs` | topup/unfreeze counters and duration histograms |
