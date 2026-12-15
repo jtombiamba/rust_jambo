@@ -5,7 +5,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 pub use paypal::{CaptureResult, PaymentService};
-pub use stripe::{verify_stripe_signature, AccountDetails, StripeService, TransferDetails};
+pub use stripe::{
+    parse_checkout_session_details, verify_stripe_signature, AccountDetails,
+    CheckoutSessionDetails, StripeService, TransferDetails,
+};
 
 use crate::config::Config;
 
@@ -133,6 +136,14 @@ pub trait PaymentServiceTrait: Send + Sync {
     /// Fetch a Stripe Transfer by id (used to reconcile thin transfer webhooks,
     /// which carry only the transfer id). PayPal does not support transfers.
     async fn retrieve_transfer(&self, transfer_id: &str) -> Result<TransferDetails, String>;
+
+    /// Fetch a Stripe Checkout Session by id (used to reconcile thin
+    /// `checkout.session.completed` webhooks, which carry only the session id).
+    /// PayPal does not support checkout sessions.
+    async fn retrieve_checkout_session(
+        &self,
+        session_id: &str,
+    ) -> Result<CheckoutSessionDetails, String>;
 }
 
 /// Build the configured payment provider behind the trait seam.

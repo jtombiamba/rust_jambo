@@ -375,6 +375,13 @@ impl PaymentServiceTrait for PaymentService {
     ) -> Result<super::TransferDetails, String> {
         Err("not supported by paypal".to_string())
     }
+
+    async fn retrieve_checkout_session(
+        &self,
+        _session_id: &str,
+    ) -> Result<super::CheckoutSessionDetails, String> {
+        Err("not supported by paypal".to_string())
+    }
 }
 
 #[cfg(test)]
