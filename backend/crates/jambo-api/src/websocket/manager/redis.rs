@@ -10,7 +10,7 @@ use jambo_domain::messaging::events::{GameEvent, GameStartedPlayer, RoomEvent, U
 
 impl WebSocketManager {
     /// Start a background task that subscribes to Redis channels and forwards messages.
-    /// Uses N sharded subscriber tasks (N = min(num_cpus, 8)) to distribute load.
+    /// Uses `shard_count` sharded subscriber tasks to distribute load.
     /// This should be called once when the server starts.
     pub async fn start_redis_subscriber(&self) -> anyhow::Result<()> {
         tracing::info!("Starting Redis subscriber");
@@ -22,7 +22,7 @@ impl WebSocketManager {
             }
         };
 
-        let shard_count = num_cpus::get().clamp(1, 8);
+        let shard_count = self.shard_count;
         tracing::info!("[WS-INFO] Redis subscriber shard_count={}", shard_count);
         tracing::info!(
             "Starting {} sharded Redis subscribers (pattern: game:*, room:*, user:*)",

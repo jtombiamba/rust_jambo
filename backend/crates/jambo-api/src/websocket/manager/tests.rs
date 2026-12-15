@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 fn make_manager() -> WebSocketManager {
-    WebSocketManager::new(None, None)
+    WebSocketManager::new(None, None, 4)
 }
 
 async fn add_player_connection(

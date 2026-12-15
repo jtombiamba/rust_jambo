@@ -52,8 +52,8 @@ impl Shard {
 
 /// The WebSocket manager that coordinates connections and broadcasts.
 ///
-/// Connection state is sharded across `N = min(num_cpus, 8)` [`RwLock`]s instead
-/// of one global lock, so a handshake storm (many concurrent `add_connection`
+/// Connection state is sharded across `shard_count` [`RwLock`]s instead of one
+/// global lock, so a handshake storm (many concurrent `add_connection`
 /// / `mark_spectator` / `update_pong` writes) no longer serializes all games
 /// behind a single writer. The immutable collaborators (`redis_client`, `db`)
 /// are held outside the locks.
@@ -66,9 +66,15 @@ pub struct WebSocketManager {
 }
 
 impl WebSocketManager {
-    /// Create a new WebSocket manager with an optional Redis client and database connection.
-    pub fn new(redis_client: Option<RedisClient>, db: Option<sea_orm::DatabaseConnection>) -> Self {
-        let shard_count = num_cpus::get().clamp(1, 8);
+    /// Create a new WebSocket manager with an optional Redis client, an optional
+    /// database connection, and the number of connection shards to partition the
+    /// in-memory registries into.
+    pub fn new(
+        redis_client: Option<RedisClient>,
+        db: Option<sea_orm::DatabaseConnection>,
+        shard_count: usize,
+    ) -> Self {
+        let shard_count = shard_count.max(1);
         let shards = (0..shard_count)
             .map(|_| RwLock::new(Shard::empty()))
             .collect();

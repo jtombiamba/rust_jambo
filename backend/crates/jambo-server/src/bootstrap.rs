@@ -168,11 +168,20 @@ pub async fn bootstrap(config: &Config) -> Result<AppState, Box<dyn std::error::
             .with_bot_scheduler(Some(bot_scheduler)),
     );
 
-    let ws_manager = WebSocketManager::new(redis_client.clone(), Some(db_connection.clone()));
+    let ws_shard_count = if config.ws_shard_count == 0 {
+        num_cpus::get().clamp(1, 8)
+    } else {
+        config.ws_shard_count.clamp(1, 64)
+    };
+    let ws_manager = WebSocketManager::new(
+        redis_client.clone(),
+        Some(db_connection.clone()),
+        ws_shard_count,
+    );
     tracing::info!(
         "[WS-INFO] backend num_cpus={} shard_count={}",
         num_cpus::get(),
-        num_cpus::get().clamp(1, 8)
+        ws_shard_count
     );
     if let Err(e) = ws_manager.start_redis_subscriber().await {
         tracing::warn!("Failed to start Redis subscriber: {}", e);
